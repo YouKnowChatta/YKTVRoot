@@ -162,4 +162,10 @@ No cloud service is contacted. Device manager pages use only local Tizen REST/DI
 
 ## License
 
-YKTVRoot is MIT-licensed (see [LICENSE](LICENSE)). Bundled third-party components and licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Copyright © 2026 YouKnowChatta and YKTVRoot contributors.
+
+YKTVRoot uses the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`). You can use and change it privately without publishing your changes.
+
+If you distribute a fork, keep the [copyright and license notices](NOTICE) crediting YouKnowChatta, identify and date your changes, and license the fork under GPLv3. If you distribute a build, give recipients access to its complete corresponding source as described in section 6 of the GPL.
+
+[Bundled components](THIRD_PARTY_NOTICES.md) keep their own licenses. Version 0.1.0 as originally released retains its [MIT license](https://github.com/YouKnowChatta/YKTVRoot/blob/v0.1.0/LICENSE).

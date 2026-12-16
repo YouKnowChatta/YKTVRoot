@@ -2,7 +2,8 @@
 name = "yktvroot"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+authors = ["YouKnowChatta"]
+license = "GPL-3.0-only"
 description = "YKTVRoot — probe, root, and de-telemetry Samsung Tizen TVs from one app"
 repository = "https://github.com/YouKnowChatta/YKTVRoot"
 
