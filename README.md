@@ -4,9 +4,11 @@ YKTVRoot is a desktop app for the Samsung U8000F. You can see what's open on the
 
 **The Samsung UN50U8000FBXZA running Tizen 9 is the only confirmed model so far.**
 
-[Watch the launch video](media/launch.mp4) · [View the app list](media/apps.png)
+[View the app list](media/apps.png)
 
-[![YKTVRoot showing the resolution, connection and power state of a sample TV](media/overview.png)](media/launch.mp4)
+https://github.com/user-attachments/assets/801a743f-d9ea-49aa-87c8-dec6079b97dd
+
+![YKTVRoot showing the resolution, connection and power state of a sample TV](media/overview.png)
 
 The launch video shows the desktop manager with sample data and a live root demo on a Samsung U8000F. Network details are hidden in the video.
 
