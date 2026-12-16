@@ -1,0 +1,16 @@
+id = "samsung-tizen-generic"
+name = "Samsung Tizen (generic archive-root)"
+status = "experimental"
+models = ["*"]
+internal_models = []
+firmware_contains = []
+tizen_major = 0
+telemetry_groups = ["ads", "analytics", "markers", "masks"]
+notes = "Fallback profile for an untried Samsung Tizen TV. It only attempts the generic signed-archive chain and requires a working SDB connection plus Samsung dotnet with cap_setgid/cap_sys_admin and a .NET 6 runtime. Always run Probe first and treat the result as experimental until verified on that exact model and firmware."
+source = "Upstream chris-ritsen/samsung-tv-root archive-root route (Unlicense)"
+
+[[methods]]
+id = "archive-root"
+runtime = "6.0"
+priority = 100
+notes = "Generic signed-archive route; try after any model-specific verified methods."

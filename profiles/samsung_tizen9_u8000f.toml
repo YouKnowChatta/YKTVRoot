@@ -1,0 +1,16 @@
+id = "samsung-tizen9-u8000f"
+name = "Samsung U8000F (Tizen 9)"
+status = "verified"
+models = ["UN50U8000FBXZA"]
+internal_models = ["25_X22U_UHD"]
+firmware_contains = []
+tizen_major = 9
+telemetry_groups = ["ads", "analytics", "markers", "masks"]
+notes = "Samsung UN50U8000FBXZA on Tizen 9. Archive-root path verified: uid=0, full capabilities, SMACK User. Root is volatile and staging is cleaned after every command. Requires Developer Mode with Host PC IP set to the computer running YKTVRoot."
+source = "Public SVE-2025-50109 and signed-archive launcher research"
+
+[[methods]]
+id = "archive-root"
+runtime = "6.0"
+priority = 10
+notes = "Generic signed-archive launcher route. Requires SDB reachability and Samsung dotnet with cap_setgid and cap_sys_admin."

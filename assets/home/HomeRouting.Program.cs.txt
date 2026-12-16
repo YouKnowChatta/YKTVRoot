@@ -1,0 +1,76 @@
+using System;
+using System.Runtime.InteropServices;
+
+internal static class HomeRouting
+{
+    private const string Operation = "http://tizen.org/appcontrol/operation/main";
+    private const string LibOp = "libcapi-appfw-app-operation-tv.so.0";
+    private const string LibCtx = "libapp-context-manager-common.so";
+
+    private static string Current()
+    {
+        IntPtr value;
+        int r = app_operation_get_current_app(Operation, out value);
+        if (r != 0 || value == IntPtr.Zero) throw new InvalidOperationException("get current app failed: " + r);
+        try { return Marshal.PtrToStringAnsi(value); } finally { free(value); }
+    }
+
+    private static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length < 1) throw new ArgumentException("usage: query | eligible <appId> | set <expected> <target>");
+            if (setgroups(UIntPtr.Zero, IntPtr.Zero) != 0 || setgid(100) != 0 || setuid(5001) != 0)
+                throw new InvalidOperationException("cannot switch to uid 5001");
+            if (args[0] == "query")
+            {
+                Console.WriteLine("uid=" + getuid() + " home_op=" + Current());
+                return 0;
+            }
+            if (args[0] == "eligible" && args.Length == 2)
+            {
+                byte b = util_is_appbooting_supported_webapp_byappid(args[1]);
+                Console.WriteLine("eligible=" + b + " app=" + args[1]);
+                return 0;
+            }
+            if (args[0] == "set" && args.Length == 3)
+            {
+                string expected = args[1], target = args[2];
+                string before = Current();
+                Console.WriteLine("before=" + before);
+                if (before != expected) throw new InvalidOperationException("current mismatch: " + before);
+                if (before == target) { Console.WriteLine("already=" + target); return 0; }
+                try
+                {
+                    int r = app_operation_set_current_app(Operation, target);
+                    if (r != 0) throw new InvalidOperationException("set failed: " + r);
+                    string after = Current();
+                    if (after != target) throw new InvalidOperationException("readback mismatch: " + after);
+                    Console.WriteLine("verified=" + after);
+                }
+                catch
+                {
+                    int rr = app_operation_set_current_app(Operation, before);
+                    Console.Error.WriteLine("rollback=" + rr + " now=" + Current());
+                    throw;
+                }
+                return 0;
+            }
+            throw new ArgumentException("bad arguments");
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine("ERR " + e.Message);
+            return 1;
+        }
+    }
+
+    [DllImport(LibOp)] private static extern int app_operation_get_current_app(string operation, out IntPtr app);
+    [DllImport(LibOp)] private static extern int app_operation_set_current_app(string operation, string app);
+    [DllImport(LibCtx)] private static extern byte util_is_appbooting_supported_webapp_byappid(string appId);
+    [DllImport("libc")] private static extern void free(IntPtr p);
+    [DllImport("libc")] private static extern uint setuid(uint uid);
+    [DllImport("libc")] private static extern uint setgid(uint gid);
+    [DllImport("libc")] private static extern int setgroups(UIntPtr count, IntPtr groups);
+    [DllImport("libc")] private static extern uint getuid();
+}
