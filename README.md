@@ -2,6 +2,8 @@
 
 **Samsung Tizen TV manager, archive-root toolkit, home-screen installer and reversible telemetry cleanup — native Rust desktop app with a matching CLI.**
 
+[YKTV](https://github.com/YouKnowChatta/YKTV) is an offline launcher for Samsung Tizen 9 TVs. It comes with four themes. Open **Settings → Themes** in YKTV to choose Arcade, Orbital, Palms, or Wildstyle.
+
 YKTVRoot is target-agnostic: no TV IP is hardcoded. On first launch, scan your local network for Samsung Tizen TVs, pick one, and manage it from a single desktop app. Device discovery, device info, app status/launch/close, cached snapshots and the Overview dashboard use **unprivileged Tizen REST/DIAL endpoints**; the root, Home & Apps, Telemetry and Shell tools use the local **archive-root** chain with explicit prompts, cleanup and undo logs.
 
 Use YKTVRoot only on TVs you own or are explicitly authorized to test. Root, widget installs and Home changes modify your TV.
