@@ -24,7 +24,7 @@ use crate::{
     perform_probe, perform_root_exec, perform_scan, perform_set_home, perform_undo,
 };
 use eframe::egui::{self, *};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -244,6 +244,46 @@ enum UiAction {
     ForgetTarget,
 }
 
+struct TaskLogLine {
+    text: String,
+    size: Vec2,
+}
+
+#[derive(Default)]
+struct TaskLog {
+    lines: VecDeque<TaskLogLine>,
+    layout: (f32, f32),
+}
+
+impl TaskLog {
+    fn push(&mut self, text: String) {
+        self.lines.push_front(TaskLogLine {
+            text,
+            size: Vec2::ZERO,
+        });
+        self.lines.truncate(240);
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let layout = (ui.available_width(), ui.ctx().pixels_per_point());
+        let reuse = self.layout == layout;
+        self.layout = layout;
+        for line in &mut self.lines {
+            if reuse
+                && line.size.y > 0.
+                && !ui.is_rect_visible(Rect::from_min_size(ui.next_widget_position(), line.size))
+            {
+                ui.allocate_space(line.size);
+            } else {
+                line.size = ui
+                    .label(RichText::new(&line.text).size(12.5).color(SOFT))
+                    .rect
+                    .size();
+            }
+        }
+    }
+}
+
 struct ViewState {
     page: Page,
     manual_ip: String,
@@ -275,7 +315,7 @@ struct ViewState {
     shell_lines: Vec<ShellLine>,
     shell_history: Vec<String>,
     shell_history_idx: Option<usize>,
-    task_log: Vec<String>,
+    task_log: TaskLog,
     profiles_msg: Option<String>,
     settings_msg: Option<String>,
     setup_msg: Option<String>,
@@ -314,7 +354,7 @@ impl ViewState {
             shell_lines: Vec::new(),
             shell_history: Vec::new(),
             shell_history_idx: None,
-            task_log: Vec::new(),
+            task_log: TaskLog::default(),
             profiles_msg: None,
             settings_msg: None,
             setup_msg: None,
@@ -1145,10 +1185,6 @@ impl YktvRootApp {
                 self.view
                     .task_log
                     .push(format!("{}  {}", format_clock(now_unix()), line));
-                if self.view.task_log.len() > 240 {
-                    let drop = self.view.task_log.len() - 240;
-                    self.view.task_log.drain(0..drop);
-                }
             }
             BgMsg::Probe(result) => {
                 self.task = None;
@@ -1739,7 +1775,7 @@ impl YktvRootApp {
                     self.store_dirty = true;
                     self.toast("Cached device data cleared", false);
                 }
-                UiAction::ClearTaskLog => self.view.task_log.clear(),
+                UiAction::ClearTaskLog => self.view.task_log.lines.clear(),
                 UiAction::Probe => self.start_probe(),
                 UiAction::Exploit => self.start_exploit(),
                 UiAction::TelemetryScan => self.start_scan(),
@@ -2790,12 +2826,12 @@ impl YktvRootApp {
                     }
                 });
         }
-        if !self.view.task_log.is_empty() {
+        if !self.view.task_log.lines.is_empty() {
             ui.separator();
             let mut clear = false;
             CollapsingHeader::new(format!(
                 "Task log ({} lines, this session)",
-                self.view.task_log.len()
+                self.view.task_log.lines.len()
             ))
             .id_salt("task_log")
             .show(ui, |ui| {
@@ -2805,11 +2841,7 @@ impl YktvRootApp {
                 ScrollArea::vertical()
                     .id_salt("task_log_scroll")
                     .max_height((ui.available_height() - 40.).max(120.))
-                    .show(ui, |ui| {
-                        for line in self.view.task_log.iter().rev() {
-                            ui.label(RichText::new(line).size(12.5).color(SOFT));
-                        }
-                    });
+                    .show(ui, |ui| self.view.task_log.show(ui));
             });
             if clear {
                 actions.push(UiAction::ClearTaskLog);
@@ -4795,6 +4827,58 @@ mod tests {
             app.poll_messages();
             app.render_ui(ctx);
         })
+    }
+
+    #[test]
+    fn task_log_preserves_wrapped_rows_across_scrolling_and_resizing() {
+        let ctx = Context::default();
+        art::style(&ctx);
+        let viewport_height = 160.;
+        let render = |log: &mut TaskLog, width, offset| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 200.))),
+                ..Default::default()
+            };
+            let mut height = 0.;
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    height = ScrollArea::vertical()
+                        .max_height(viewport_height)
+                        .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .vertical_scroll_offset(offset)
+                        .show(ui, |ui| log.show(ui))
+                        .content_size
+                        .y;
+                });
+            });
+            let rows = output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (height, rows)
+        };
+        let mut log = TaskLog::default();
+        for i in 0..=240 {
+            log.push(format!("Entry {i} {}", "wrapped text ".repeat(i % 5)));
+        }
+        let (wide, top) = render(&mut log, 600., 0.);
+        assert!(top[0].0.starts_with("Entry 240 "));
+        let (height, middle) = render(&mut log, 600., 1200.);
+        assert_eq!(height, wide);
+        assert!(!middle.is_empty());
+        assert_ne!(middle, top);
+        let (narrow, _) = render(&mut log, 240., 0.);
+        assert!(narrow > wide);
+        let bottom = render(&mut log, 240., narrow - viewport_height);
+        assert_eq!(bottom.0, narrow);
+        assert!(bottom.1.last().unwrap().0.starts_with("Entry 1 "));
+        assert_eq!(render(&mut log, 600., 1200.), (wide, middle));
+        log.push("Newest".into());
+        assert_eq!(render(&mut log, 600., 0.).1[0].0, "Newest");
     }
 
     #[test]
