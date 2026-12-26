@@ -9,8 +9,7 @@ use crate::home::{
     self, AppLaunchResult, HomeSetResult, HomeState, WgtInfo, WgtInstallResult, STOCK_HOME_APP,
 };
 use crate::manager::{
-    self, format_age, format_clock, now_unix, ActivityEntry, DeviceSnapshot, ManagerStore,
-    APP_CATEGORIES, PRESETS,
+    self, format_age, format_clock, now_unix, DeviceSnapshot, ManagerStore, APP_CATEGORIES, PRESETS,
 };
 use crate::model::{
     CheckStatus, DeviceInfo, DeviceProfile, ProbeReport, ProfileStatus, RootProof,
@@ -2049,7 +2048,7 @@ impl YktvRootApp {
     }
 
     fn device_combo(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
-        let active = self.store.active_ip.clone().unwrap_or_default();
+        let active = self.store.active_ip.as_deref().unwrap_or_default();
         let selected_text = self
             .store
             .active_device()
@@ -2085,7 +2084,7 @@ impl YktvRootApp {
 
     fn page_overview(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
         let now = now_unix();
-        let Some(device) = self.store.active_device().cloned() else {
+        let Some(device) = self.store.active_device() else {
             let scanning = self.scan_running;
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2154,8 +2153,8 @@ impl YktvRootApp {
             return;
         };
 
-        let snapshot = self.store.active_snapshot().cloned();
-        let online = snapshot.as_ref().map(|s| s.online()).unwrap_or(false);
+        let snapshot = self.store.active_snapshot();
+        let online = snapshot.map(|s| s.online()).unwrap_or(false);
         let device_index = self
             .store
             .devices
@@ -2163,7 +2162,7 @@ impl YktvRootApp {
             .position(|d| d.ip == device.ip)
             .unwrap_or(0);
         let refreshing = self.refreshing.is_some();
-        let mut stack_left: Option<&mut Vec<UiAction>> = Some(actions);
+
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let width = (ui.available_width() * 0.42).min(420.);
@@ -2172,12 +2171,12 @@ impl YktvRootApp {
                 ui.horizontal_wrapped(|ui| {
                     if online {
                         chip(ui, "ONLINE", MINT);
-                    } else if snapshot.as_ref().and_then(|s| s.last_success).is_some() {
+                    } else if snapshot.and_then(|s| s.last_success).is_some() {
                         chip(ui, "OFFLINE · CACHED", WARN);
                     } else {
                         chip(ui, "OFFLINE", DANGER);
                     }
-                    if let Some(s) = &snapshot {
+                    if let Some(s) = snapshot {
                         let when = s.last_success.unwrap_or(s.fetched_at);
                         muted(ui, format!("Updated {}", format_age(now, when)));
                     } else {
@@ -2187,7 +2186,7 @@ impl YktvRootApp {
                 ui.add_space(4.);
                 ui.label(RichText::new("DISPLAY").color(MINT).size(12.));
                 ui.label(RichText::new(device.title()).size(30.).strong());
-                let info = snapshot.as_ref().and_then(|s| s.info.as_ref());
+                let info = snapshot.and_then(|s| s.info.as_ref());
                 let sub = info
                     .map(|i| {
                         format!(
@@ -2214,7 +2213,7 @@ impl YktvRootApp {
                         actions.push(UiAction::SetPage(Page::Devices));
                     }
                 });
-                if let Some(err) = snapshot.as_ref().and_then(|s| s.error.as_deref()) {
+                if let Some(err) = snapshot.and_then(|s| s.error.as_deref()) {
                     ui.add_space(4.);
                     ui.label(
                         RichText::new(format!("Offline: {}", truncate(err, 90)))
@@ -2224,7 +2223,7 @@ impl YktvRootApp {
                 }
             };
             if stack {
-                render_left(ui, stack_left.take().unwrap());
+                render_left(ui, actions);
                 ui.add_space(8.);
                 let w = ui.available_width().min(420.);
                 ui.horizontal(|ui| {
@@ -2239,7 +2238,7 @@ impl YktvRootApp {
                         |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.add_space((width * 0.54 - 140.).max(0.) / 2.);
-                            render_left(ui, stack_left.take().unwrap());
+                            render_left(ui, actions);
                         },
                     );
                     display(ui, width, device_index);
@@ -2248,33 +2247,27 @@ impl YktvRootApp {
         });
         ui.add_space(14.);
         section(ui, "Device information", "Read-only · Tizen device API");
-        let info = snapshot.as_ref().and_then(|s| s.info.as_ref());
+        let info = snapshot.and_then(|s| s.info.as_ref());
         if let Some(info) = info {
             let facts = [
-                ("Model", info.model_name.clone().unwrap_or_default()),
-                ("Internal model", info.model.clone().unwrap_or_default()),
-                ("Operating system", info.os.clone().unwrap_or_default()),
-                ("Power", info.power_state.clone().unwrap_or_default()),
-                ("Resolution", info.resolution.clone().unwrap_or_default()),
-                ("Network", info.network_type.clone().unwrap_or_default()),
-                ("Wi-Fi MAC", info.wifi_mac.clone().unwrap_or_default()),
+                ("Model", info.model_name.as_deref().unwrap_or_default()),
+                ("Internal model", info.model.as_deref().unwrap_or_default()),
+                ("Operating system", info.os.as_deref().unwrap_or_default()),
+                ("Power", info.power_state.as_deref().unwrap_or_default()),
+                ("Resolution", info.resolution.as_deref().unwrap_or_default()),
+                ("Network", info.network_type.as_deref().unwrap_or_default()),
+                ("Wi-Fi MAC", info.wifi_mac.as_deref().unwrap_or_default()),
                 (
                     "Firmware",
-                    info.firmware_version.clone().unwrap_or_default(),
+                    info.firmware_version.as_deref().unwrap_or_default(),
                 ),
-                ("Device ID", info.duid.clone().unwrap_or_default()),
+                ("Device ID", info.duid.as_deref().unwrap_or_default()),
                 (
                     "Developer IP",
-                    info.developer_ip.clone().unwrap_or_default(),
+                    info.developer_ip.as_deref().unwrap_or_default(),
                 ),
-                (
-                    "Device type",
-                    info.network_type
-                        .clone()
-                        .map(|_| "Samsung SmartTV".to_string())
-                        .unwrap_or_else(|| "Samsung SmartTV".to_string()),
-                ),
-                ("Address", device.ip.clone()),
+                ("Device type", "Samsung SmartTV"),
+                ("Address", device.ip.as_str()),
             ];
             info_grid(ui, &facts);
         } else {
@@ -2285,11 +2278,10 @@ impl YktvRootApp {
         }
         ui.add_space(14.);
         section(ui, "Recent activity", "");
-        let entries: Vec<&ActivityEntry> = self.store.activity.iter().rev().take(4).collect();
-        if entries.is_empty() {
+        if self.store.activity.is_empty() {
             muted(ui, "No activity yet.");
         } else {
-            for entry in entries {
+            for entry in self.store.activity.iter().rev().take(4) {
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [58., 22.],
@@ -2364,7 +2356,7 @@ impl YktvRootApp {
         }
         ui.add_space(10.);
         let count = self.store.devices.len();
-        let active = self.store.active_ip.clone().unwrap_or_default();
+        let active = self.store.active_ip.as_deref().unwrap_or_default();
         section(
             ui,
             "Saved TVs",
@@ -2391,6 +2383,7 @@ impl YktvRootApp {
         let compact = self.store.compact_rows;
         let h = if compact { 42. } else { 60. };
         let available = ui.available_height().max(180.);
+        let now = now_unix();
         let mut list_actions: Vec<UiAction> = Vec::new();
         ScrollArea::vertical()
             .id_salt("devices_list")
@@ -2420,21 +2413,21 @@ impl YktvRootApp {
                     );
                     let pos = rect.left_center();
                     let name = device.title();
-                    let status = status_text(snap, online, now_unix());
+                    let status = status_text(snap, online, now);
                     let sub = if compact || rect.width() <= 720. {
                         format!("{} · {} · {}", device.model_name, device.ip, status)
                     } else {
                         format!("{} · {}", device.model_name, device.ip)
                     };
                     p.text(
-                        pos + vec2(18., if compact { 0. } else { -9. }),
+                        pos + vec2(18., -9.),
                         Align2::LEFT_CENTER,
                         &name,
                         FontId::proportional(15.5),
                         FG,
                     );
                     p.text(
-                        pos + vec2(18., if compact { 0. } else { 11. }),
+                        pos + vec2(18., if compact { 9. } else { 11. }),
                         Align2::LEFT_CENTER,
                         &sub,
                         FontId::proportional(13.),
@@ -2451,7 +2444,7 @@ impl YktvRootApp {
                         p.text(
                             pos + vec2(rect.width() * 0.56, 0.),
                             Align2::LEFT_CENTER,
-                            status_text(snap, online, now_unix()),
+                            status,
                             FontId::proportional(13.5),
                             status_color,
                         );
@@ -2512,30 +2505,6 @@ impl YktvRootApp {
             });
             return;
         }
-        let query = self.view.app_search.trim().to_ascii_lowercase();
-        let category = self.view.app_category;
-        if !self.view.app_filter_valid
-            || self.view.app_filter_query != query
-            || self.view.app_filter_cat != category
-        {
-            self.view.app_rows = PRESETS
-                .iter()
-                .enumerate()
-                .filter(|(_, preset)| {
-                    let cat_ok = category.is_none_or(|i| {
-                        APP_CATEGORIES
-                            .get(i)
-                            .is_some_and(|name| preset.category.eq_ignore_ascii_case(name))
-                    });
-                    cat_ok && preset.title.to_ascii_lowercase().contains(&query)
-                })
-                .map(|(index, _)| index)
-                .collect();
-            self.view.app_filter_query = query;
-            self.view.app_filter_cat = category;
-            self.view.app_filter_valid = true;
-        }
-        let mut reset = false;
         ui.horizontal(|ui| {
             let width = ui.available_width() - 108.;
             ui.add(
@@ -2553,7 +2522,6 @@ impl YktvRootApp {
             {
                 self.view.app_search.clear();
                 self.view.app_category = None;
-                reset = true;
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -2562,9 +2530,30 @@ impl YktvRootApp {
                 ui.selectable_value(&mut self.view.app_category, Some(i), *name);
             }
         });
-        if reset {
-            self.view.app_filter_valid = false;
-            self.view.app_rows.clear();
+        let query = self.view.app_search.trim();
+        let category = self.view.app_category;
+        if !self.view.app_filter_valid
+            || !self.view.app_filter_query.eq_ignore_ascii_case(query)
+            || self.view.app_filter_cat != category
+        {
+            let query = query.to_ascii_lowercase();
+            self.view.app_rows = PRESETS
+                .iter()
+                .enumerate()
+                .filter(|(_, preset)| {
+                    let cat_ok = category.is_none_or(|i| {
+                        APP_CATEGORIES
+                            .get(i)
+                            .is_some_and(|name| preset.category.eq_ignore_ascii_case(name))
+                    });
+                    cat_ok
+                        && (query.is_empty() || preset.title.to_ascii_lowercase().contains(&query))
+                })
+                .map(|(index, _)| index)
+                .collect();
+            self.view.app_filter_query = query;
+            self.view.app_filter_cat = category;
+            self.view.app_filter_valid = true;
         }
         let active_name = self
             .store
@@ -2626,8 +2615,8 @@ impl YktvRootApp {
         let height = if self.store.compact_rows { 42. } else { 58. };
         let compact = self.store.compact_rows;
         let action_busy = self.action_running.is_some();
-        let active_key = self.action_running.as_ref().map(|(_, key)| key.clone());
-        let rows = self.view.app_rows.clone();
+        let active_key = self.action_running.as_ref().map(|(_, key)| key.as_str());
+        let rows = &self.view.app_rows;
         let mut app_actions: Vec<UiAction> = Vec::new();
         ScrollArea::vertical()
             .id_salt("apps_list")
@@ -2701,7 +2690,7 @@ impl YktvRootApp {
                     }
                     let button_rect =
                         Rect::from_center_size(rect.right_center() - vec2(52., 0.), vec2(86., 32.));
-                    let working = active_key.as_deref() == Some(preset.key);
+                    let working = active_key == Some(preset.key);
                     if online && available {
                         let label = if working {
                             "Working…"
@@ -4686,7 +4675,7 @@ fn status_text(snap: Option<&DeviceSnapshot>, online: bool, now: u64) -> String 
     }
 }
 
-fn info_grid(ui: &mut Ui, facts: &[(&str, String)]) {
+fn info_grid(ui: &mut Ui, facts: &[(&str, impl AsRef<str>)]) {
     let width = ui.available_width();
     let cols = if width >= 900. {
         4
@@ -4698,7 +4687,7 @@ fn info_grid(ui: &mut Ui, facts: &[(&str, String)]) {
     for chunk in facts.chunks(cols) {
         ui.columns(cols, |columns| {
             for (col, (label, value)) in columns.iter_mut().zip(chunk) {
-                info_tile(col, label, value);
+                info_tile(col, label, value.as_ref());
             }
         });
         ui.add_space(4.);
@@ -4814,6 +4803,82 @@ mod tests {
             let delay = out.viewport_output[&ViewportId::ROOT].repaint_delay;
             assert_eq!(delay, Duration::MAX, "{} kept repainting", page.label());
         }
+    }
+
+    #[test]
+    fn saved_device_name_and_details_are_on_separate_lines() {
+        for compact in [false, true] {
+            for width in [580., 980.] {
+                let ctx = Context::default();
+                art::style(&ctx);
+                let mut app = test_app(Page::Devices);
+                app.store.compact_rows = compact;
+                let info = DeviceInfo {
+                    name: Some("Living Room".into()),
+                    model_name: Some("Test Model".into()),
+                    ..Default::default()
+                };
+                app.store.upsert_device("192.0.2.1", Some(&info), 1);
+                let out = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 820.))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default()
+                            .show(ctx, |ui| app.page_devices(ui, &mut Vec::new()));
+                    },
+                );
+                let bounds = |prefix: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            Shape::Text(t) if t.galley.text().starts_with(prefix) => {
+                                Some(t.visual_bounding_rect())
+                            }
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                let name = bounds("Living Room");
+                let details = bounds("Test Model");
+                assert!(
+                    name.bottom() <= details.top(),
+                    "{compact} {width} {name:?} {details:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clearing_app_search_restores_results_on_release() {
+        let ctx = Context::default();
+        art::style(&ctx);
+        let mut app = test_app(Page::Apps);
+        app.store.upsert_device("192.0.2.1", None, 1);
+        app.view.app_search = "net".into();
+        let out = frame(&mut app, &ctx, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == "Clear" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![Event::PointerMoved(pos), click(true)]);
+        let out = frame(&mut app, &ctx, vec![click(false)]);
+        assert!(app.view.app_search.is_empty());
+        assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Text(t) if t.galley.text() == "YouTube")));
     }
 
     #[test]
