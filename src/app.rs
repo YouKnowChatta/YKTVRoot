@@ -112,7 +112,11 @@ enum TaskKind {
 
 struct TaskInfo;
 
-struct RefreshState;
+enum RefreshState {
+    Running,
+    Discard,
+    Queued { manual: bool },
+}
 
 struct Toast {
     text: String,
@@ -1017,21 +1021,27 @@ impl YktvRootApp {
         });
     }
 
-    fn start_refresh(&mut self, ip: String, manual: bool) {
-        if self.refreshing.is_some() || ip.trim().is_empty() {
+    fn start_refresh(&mut self, manual: bool) {
+        let Some(ip) = self
+            .store
+            .active_ip
+            .as_ref()
+            .filter(|ip| !ip.trim().is_empty())
+        else {
+            return;
+        };
+        if let Some(state) = &mut self.refreshing {
+            let manual = manual || matches!(state, RefreshState::Queued { manual: true });
+            *state = RefreshState::Queued { manual };
             return;
         }
+        let ip = ip.clone();
         let timeout_ms = self.store.timeout_ms;
-        self.refreshing = Some(RefreshState);
+        self.refreshing = Some(RefreshState::Running);
         let tx = self.tx.clone();
-        let ip_for_task = ip.clone();
         std::thread::spawn(move || {
-            let result = manager::fetch_snapshot(&ip_for_task, timeout_ms);
-            let _ = tx.send(BgMsg::Refresh {
-                ip: ip_for_task,
-                manual,
-                result,
-            });
+            let result = manager::fetch_snapshot(&ip, timeout_ms);
+            let _ = tx.send(BgMsg::Refresh { ip, manual, result });
         });
     }
 
@@ -1078,7 +1088,7 @@ impl YktvRootApp {
             self.view.manual_ip = ip.to_string();
             let name = self.device_label(ip);
             self.add_activity(&name, "Selected as active TV");
-            self.start_refresh(ip.to_string(), true);
+            self.start_refresh(true);
         }
     }
 
@@ -1098,7 +1108,7 @@ impl YktvRootApp {
             if let Some(ip) = new_active {
                 let title = self.device_label(&ip);
                 self.add_activity(&title, "Selected as active TV");
-                self.start_refresh(ip, true);
+                self.start_refresh(true);
             }
         }
     }
@@ -1570,7 +1580,7 @@ impl YktvRootApp {
                             if let Some(ip) = self.store.active_ip.clone() {
                                 let name = self.device_label(&ip);
                                 self.add_activity(&name, "Found on local network");
-                                self.start_refresh(ip, true);
+                                self.start_refresh(true);
                             }
                             self.toast(format!("Found {count} TV(s)."), false);
                         }
@@ -1582,20 +1592,22 @@ impl YktvRootApp {
                 }
             }
             BgMsg::Refresh { ip, manual, result } => {
-                self.refreshing = None;
+                match self.refreshing.take() {
+                    Some(RefreshState::Queued { manual }) => {
+                        self.start_refresh(manual);
+                        return;
+                    }
+                    None | Some(RefreshState::Discard) => return,
+                    Some(RefreshState::Running) => {
+                        if self.store.active_ip.as_deref() != Some(&ip) {
+                            return;
+                        }
+                    }
+                }
                 let now = now_unix();
-                let was_online = self
-                    .store
-                    .snapshots
-                    .get(&ip)
-                    .map(|s| s.online())
-                    .unwrap_or(false);
-                let had_success = self
-                    .store
-                    .snapshots
-                    .get(&ip)
-                    .map(|s| s.last_success.is_some())
-                    .unwrap_or(false);
+                let previous = self.store.active_snapshot();
+                let was_online = previous.is_some_and(DeviceSnapshot::online);
+                let had_success = previous.is_some_and(|s| s.last_success.is_some());
                 let name = self.device_label(&ip);
                 match result {
                     Ok((info, apps)) => {
@@ -1636,7 +1648,7 @@ impl YktvRootApp {
                         self.view.manual_ip = ip.clone();
                         self.add_activity(&name, format!("Added TV at {ip}"));
                         self.toast(format!("Added {name}"), false);
-                        self.start_refresh(ip, true);
+                        self.start_refresh(true);
                     }
                     Err(e) => {
                         self.add_activity("System", format!("Add {ip} failed: {e}"));
@@ -1662,7 +1674,7 @@ impl YktvRootApp {
                         self.add_activity(&name, format!("{verb} {title}"));
                         self.toast(format!("{verb} {title}"), false);
                         if self.store.active_ip.as_deref() == Some(ip.as_str()) {
-                            self.start_refresh(ip, false);
+                            self.start_refresh(false);
                         }
                     }
                     Err(e) => {
@@ -1697,11 +1709,7 @@ impl YktvRootApp {
                     Ok(ip) => self.start_add_device(ip),
                     Err(e) => self.toast(e, true),
                 },
-                UiAction::RefreshActive => {
-                    if let Some(ip) = self.store.active_ip.clone() {
-                        self.start_refresh(ip, true);
-                    }
-                }
+                UiAction::RefreshActive => self.start_refresh(true),
                 UiAction::AppAction { key, close } => self.start_app_action(&key, close),
                 UiAction::UpdateManagerSettings {
                     auto_refresh_secs,
@@ -1724,6 +1732,9 @@ impl YktvRootApp {
                 }
                 UiAction::ClearCache => {
                     self.store.clear_cache();
+                    if self.refreshing.is_some() {
+                        self.refreshing = Some(RefreshState::Discard);
+                    }
                     self.add_activity("System", "Cleared cached device data");
                     self.store_dirty = true;
                     self.toast("Cached device data cleared", false);
@@ -1811,20 +1822,20 @@ impl YktvRootApp {
                 self.start_network_scan();
             }
         }
-        if let Some(ip) = self.store.active_ip.clone() {
-            let now = now_unix();
-            let refresh_secs = self.store.auto_refresh_secs;
-            let due = match self.store.snapshots.get(&ip) {
-                None => true,
-                Some(s) => {
-                    s.info.is_none()
-                        || (refresh_secs > 0 && now.saturating_sub(s.fetched_at) >= refresh_secs)
-                }
-            };
-            if due && self.refreshing.is_none() {
-                self.start_refresh(ip, false);
-            }
+        if self.refreshing.is_none() && self.refresh_delay(now_unix()) == Some(Duration::ZERO) {
+            self.start_refresh(false);
         }
+    }
+
+    fn refresh_delay(&self, now: u64) -> Option<Duration> {
+        let interval = self.store.auto_refresh_secs;
+        if interval == 0 || self.store.active_ip.as_deref()?.trim().is_empty() {
+            return None;
+        }
+        let remaining = self.store.active_snapshot().map_or(0, |snapshot| {
+            interval.saturating_sub(now.saturating_sub(snapshot.fetched_at))
+        });
+        Some(Duration::from_secs(remaining))
     }
 
     fn schedule_repaint(&self, ctx: &Context) {
@@ -1841,15 +1852,8 @@ impl YktvRootApp {
             );
             return;
         }
-        if self.store.auto_refresh_secs > 0 {
-            if let (Some(ip), Some(snap)) = (&self.store.active_ip, self.store.active_snapshot()) {
-                let _ = ip;
-                let now = now_unix();
-                let interval = self.store.auto_refresh_secs;
-                let due = snap.fetched_at.saturating_add(interval);
-                let remaining = due.saturating_sub(now).max(1);
-                ctx.request_repaint_after(Duration::from_secs(remaining));
-            }
+        if let Some(delay) = self.refresh_delay(now_unix()) {
+            ctx.request_repaint_after(delay);
         }
     }
 
@@ -2056,24 +2060,19 @@ impl YktvRootApp {
             .unwrap_or_else(|| "No TV selected".to_string());
         ComboBox::from_id_salt("device_combo")
             .width(178.)
+            .truncate()
             .selected_text(selected_text)
             .show_ui(ui, |ui| {
                 if self.store.devices.is_empty() {
                     ui.label(RichText::new("No TVs yet").color(SOFT));
                 }
                 for device in &self.store.devices {
-                    let online = self
-                        .store
-                        .snapshots
-                        .get(&device.ip)
-                        .map(|s| s.online())
-                        .unwrap_or(false);
-                    let label = format!(
-                        "{} · {}{}",
-                        device.title(),
-                        device.ip,
-                        if online { "" } else { " (offline)" }
-                    );
+                    let suffix = match self.store.snapshots.get(&device.ip) {
+                        None => " (not refreshed)",
+                        Some(s) if s.online() => "",
+                        Some(_) => " (offline)",
+                    };
+                    let label = format!("{} · {}{suffix}", device.title(), device.ip);
                     let selected = device.ip == active;
                     if ui.selectable_label(selected, label).clicked() && !selected {
                         actions.push(UiAction::SelectDevice(device.ip.clone()));
@@ -2169,23 +2168,29 @@ impl YktvRootApp {
             let stack = ui.available_width() < 720.;
             let render_left = |ui: &mut Ui, actions: &mut Vec<UiAction>| {
                 ui.horizontal_wrapped(|ui| {
-                    if online {
-                        chip(ui, "ONLINE", MINT);
-                    } else if snapshot.and_then(|s| s.last_success).is_some() {
-                        chip(ui, "OFFLINE · CACHED", WARN);
-                    } else {
-                        chip(ui, "OFFLINE", DANGER);
-                    }
                     if let Some(s) = snapshot {
-                        let when = s.last_success.unwrap_or(s.fetched_at);
-                        muted(ui, format!("Updated {}", format_age(now, when)));
+                        if online {
+                            chip(ui, "ONLINE", MINT);
+                        } else if s.last_success.is_some() {
+                            chip(ui, "OFFLINE · CACHED", WARN);
+                        } else {
+                            chip(ui, "OFFLINE", DANGER);
+                        }
+                        if let Some(when) = s.last_success {
+                            muted(ui, format!("Updated {}", format_age(now, when)));
+                        } else {
+                            muted(
+                                ui,
+                                format!("Last attempt {}", format_age(now, s.fetched_at)),
+                            );
+                        }
                     } else {
                         muted(ui, "Not refreshed yet");
                     }
                 });
                 ui.add_space(4.);
                 ui.label(RichText::new("DISPLAY").color(MINT).size(12.));
-                ui.label(RichText::new(device.title()).size(30.).strong());
+                ui.add(Label::new(RichText::new(device.title()).size(30.).strong()).truncate());
                 let info = snapshot.and_then(|s| s.info.as_ref());
                 let sub = info
                     .map(|i| {
@@ -2411,50 +2416,65 @@ impl YktvRootApp {
                             },
                         ),
                     );
-                    let pos = rect.left_center();
-                    let name = device.title();
-                    let status = status_text(snap, online, now);
-                    let sub = if compact || rect.width() <= 720. {
-                        format!("{} · {} · {}", device.model_name, device.ip, status)
-                    } else {
-                        format!("{} · {}", device.model_name, device.ip)
-                    };
-                    p.text(
-                        pos + vec2(18., -9.),
-                        Align2::LEFT_CENTER,
-                        &name,
-                        FontId::proportional(15.5),
-                        FG,
-                    );
-                    p.text(
-                        pos + vec2(18., if compact { 9. } else { 11. }),
-                        Align2::LEFT_CENTER,
-                        &sub,
-                        FontId::proportional(13.),
-                        SOFT,
-                    );
-                    if rect.width() > 720. && !compact {
-                        let status_color = if online {
-                            MINT
-                        } else if snap.is_some() {
-                            WARN
-                        } else {
-                            SOFT
-                        };
-                        p.text(
-                            pos + vec2(rect.width() * 0.56, 0.),
-                            Align2::LEFT_CENTER,
-                            status,
-                            FontId::proportional(13.5),
-                            status_color,
-                        );
-                    }
                     let select_rect = Rect::from_center_size(
                         rect.right_center() - vec2(168., 0.),
                         vec2(92., 30.),
                     );
                     let remove_rect =
                         Rect::from_center_size(rect.right_center() - vec2(58., 0.), vec2(98., 30.));
+                    let status = status_text(snap, online, now);
+                    let separate_status = rect.width() > 720. && !compact;
+                    let text_right = select_rect.left() - 12.;
+                    let label_right = if separate_status {
+                        text_right - 186.
+                    } else {
+                        text_right
+                    };
+                    let sub = if separate_status {
+                        format!("{} · {}", device.ip, device.model_name)
+                    } else {
+                        format!("{} · {} · {}", device.ip, status, device.model_name)
+                    };
+                    let mut label = |left, right, offset, text: RichText| {
+                        let bounds = Rect::from_min_max(
+                            pos2(left, rect.center().y + offset - 9.),
+                            pos2(right, rect.center().y + offset + 9.),
+                        );
+                        ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(bounds)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        )
+                        .add(Label::new(text).truncate());
+                    };
+                    let left = rect.left() + 18.;
+                    label(
+                        left,
+                        label_right,
+                        -9.,
+                        RichText::new(device.title()).size(15.5).color(FG),
+                    );
+                    label(
+                        left,
+                        label_right,
+                        if compact { 9. } else { 11. },
+                        RichText::new(sub).size(13.).color(SOFT),
+                    );
+                    if separate_status {
+                        let color = if online {
+                            MINT
+                        } else if snap.is_some() {
+                            WARN
+                        } else {
+                            SOFT
+                        };
+                        label(
+                            label_right + 12.,
+                            text_right,
+                            0.,
+                            RichText::new(status).size(13.5).color(color),
+                        );
+                    }
                     let mut row = ui.new_child(
                         UiBuilder::new()
                             .id_salt(("device_select", index))
@@ -2562,14 +2582,10 @@ impl YktvRootApp {
             .unwrap_or_default();
         let snap = self.store.active_snapshot();
         let online = snap.map(|s| s.online()).unwrap_or(false);
-        let running_label = snap.and_then(|s| {
-            PRESETS.iter().find_map(|preset| {
-                let runtime = s.apps.get(preset.key)?;
-                runtime
-                    .visible
-                    .then_some(preset.title)
-                    .or_else(|| runtime.running.then_some(preset.title))
-            })
+        let visible_app = snap.filter(|_| online).and_then(|s| {
+            PRESETS
+                .iter()
+                .find(|preset| s.apps.get(preset.key).is_some_and(|app| app.visible))
         });
         ui.horizontal_wrapped(|ui| {
             muted(
@@ -2581,10 +2597,15 @@ impl YktvRootApp {
                     active_name
                 ),
             );
-            if let Some(title) = running_label {
-                chip(ui, &format!("On screen: {title}"), MINT);
+            if let Some(app) = visible_app {
+                chip(ui, &format!("On screen: {}", app.title), MINT);
             } else if !online {
-                chip(ui, "Offline / no data", WARN);
+                let label = match snap {
+                    Some(s) if s.last_success.is_some() => "Offline · cached",
+                    Some(_) => "Offline",
+                    None => "Not refreshed yet",
+                };
+                chip(ui, label, WARN);
             }
             if self.refreshing.is_some() {
                 ui.spinner();
@@ -2598,9 +2619,7 @@ impl YktvRootApp {
                     ),
                 );
             }
-            if (snap.is_none() || (!online && self.refreshing.is_none()))
-                && ui.link("Refresh TV").clicked()
-            {
+            if !online && self.refreshing.is_none() && ui.link("Refresh TV").clicked() {
                 actions.push(UiAction::RefreshActive);
             }
         });
@@ -2644,7 +2663,7 @@ impl YktvRootApp {
                         Sense::hover(),
                     );
                     let p = ui.painter();
-                    let highlight = runtime.map(|r| r.running || r.visible).unwrap_or(false);
+                    let highlight = online && running;
                     p.rect_filled(rect, 8., if highlight { TINT } else { CARD });
                     let pos = rect.left_center();
                     icon(
@@ -2679,7 +2698,7 @@ impl YktvRootApp {
                             SOFT,
                         );
                     }
-                    if rect.width() > 480. {
+                    if online && available && rect.width() > 480. {
                         p.text(
                             pos + vec2(rect.width() * 0.70, 0.),
                             Align2::LEFT_CENTER,
@@ -2721,9 +2740,9 @@ impl YktvRootApp {
                         p.text(
                             button_rect.center(),
                             Align2::CENTER_CENTER,
-                            if online { "Not found" } else { "Offline" },
+                            if online { status } else { "—" },
                             FontId::proportional(13.5),
-                            SOFT,
+                            if online { status_color } else { SOFT },
                         );
                     }
                 }
@@ -4811,6 +4830,13 @@ mod tests {
         app.store.upsert_device("192.0.2.1", None, 1);
         app.maybe_auto();
         assert!(!app.any_network_task());
+        let ctx = Context::default();
+        art::style(&ctx);
+        let out = frame(&mut app, &ctx, vec![]);
+        assert!(!out
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text() == "OFFLINE")));
     }
 
     #[test]
@@ -4818,10 +4844,14 @@ mod tests {
         let mut app = test_app(Page::Overview);
         app.store.auto_refresh_secs = 60;
         app.store.upsert_device("192.0.2.1", None, 1);
+        let now = now_unix();
+        assert_eq!(app.refresh_delay(now), Some(Duration::ZERO));
         app.store
-            .apply_snapshot_error("192.0.2.1", "timeout".into(), now_unix());
+            .apply_snapshot_error("192.0.2.1", "timeout".into(), now);
         app.maybe_auto();
         assert!(!app.any_network_task());
+        assert_eq!(app.refresh_delay(now + 59), Some(Duration::from_secs(1)));
+        assert_eq!(app.refresh_delay(now + 60), Some(Duration::ZERO));
     }
 
     #[test]
@@ -4829,7 +4859,7 @@ mod tests {
         let mut app = test_app(Page::Devices);
         let ip = "192.0.2.1";
         app.store.upsert_device(ip, None, 1);
-        app.refreshing = Some(RefreshState);
+        app.refreshing = Some(RefreshState::Running);
         app.store.remove_device(ip);
         app.handle_msg(BgMsg::Refresh {
             ip: ip.into(),
@@ -4846,7 +4876,7 @@ mod tests {
         let mut app = test_app(Page::Overview);
         let ip = "192.0.2.1";
         app.store.upsert_device(ip, None, 1);
-        app.refreshing = Some(RefreshState);
+        app.refreshing = Some(RefreshState::Running);
         app.apply_actions(vec![UiAction::ClearCache]);
         app.handle_msg(BgMsg::Refresh {
             ip: ip.into(),
@@ -4909,6 +4939,27 @@ mod tests {
     }
 
     #[test]
+    fn current_reply_replaces_offline_state() {
+        let mut app = test_app(Page::Apps);
+        let ip = "192.0.2.1";
+        app.store.upsert_device(ip, None, 1);
+        app.store.apply_snapshot_error(ip, "timeout".into(), 100);
+        app.refreshing = Some(RefreshState::Running);
+        app.handle_msg(BgMsg::Refresh {
+            ip: ip.into(),
+            manual: true,
+            result: Ok((DeviceInfo::default(), BTreeMap::new())),
+        });
+        assert!(app.store.active_is_online());
+        assert!(!app.any_network_task());
+        let texts = apps_text(&mut app);
+        assert!(!texts
+            .iter()
+            .any(|s| s.contains("Offline") || s == "Not found"));
+        assert!(texts.iter().any(|s| s == "Unknown"));
+    }
+
+    #[test]
     fn saved_device_name_and_details_are_on_separate_lines() {
         for compact in [false, true] {
             for width in [580., 980.] {
@@ -4944,7 +4995,7 @@ mod tests {
                         .unwrap()
                 };
                 let name = bounds("Living Room");
-                let details = bounds("Test Model");
+                let details = bounds("192.0.2.1");
                 let select = bounds("Selected");
                 assert!(
                     name.right() < select.left() && details.right() < select.left(),
@@ -4993,9 +5044,8 @@ mod tests {
     fn apps_filter_recomputes_rows() {
         let ctx = Context::default();
         art::style(&ctx);
-        let mut store = ManagerStore::default();
-        store.upsert_device("192.168.1.50", None, 1);
-        let mut app = YktvRootApp::for_test(AppConfig::default(), store, Page::Apps);
+        let mut app = test_app(Page::Apps);
+        app.store.upsert_device("192.0.2.1", None, 1);
         app.view.app_category = Some(1);
         frame(&mut app, &ctx, vec![]);
         assert_eq!(app.view.app_rows, vec![6]);
