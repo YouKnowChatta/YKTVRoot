@@ -4806,6 +4806,109 @@ mod tests {
     }
 
     #[test]
+    fn manual_refresh_waits_for_user_even_without_cached_data() {
+        let mut app = test_app(Page::Overview);
+        app.store.upsert_device("192.0.2.1", None, 1);
+        app.maybe_auto();
+        assert!(!app.any_network_task());
+    }
+
+    #[test]
+    fn first_timeout_waits_for_the_refresh_interval() {
+        let mut app = test_app(Page::Overview);
+        app.store.auto_refresh_secs = 60;
+        app.store.upsert_device("192.0.2.1", None, 1);
+        app.store
+            .apply_snapshot_error("192.0.2.1", "timeout".into(), now_unix());
+        app.maybe_auto();
+        assert!(!app.any_network_task());
+    }
+
+    #[test]
+    fn late_refresh_cannot_restore_a_removed_tv() {
+        let mut app = test_app(Page::Devices);
+        let ip = "192.0.2.1";
+        app.store.upsert_device(ip, None, 1);
+        app.refreshing = Some(RefreshState);
+        app.store.remove_device(ip);
+        app.handle_msg(BgMsg::Refresh {
+            ip: ip.into(),
+            manual: true,
+            result: Ok((DeviceInfo::default(), BTreeMap::new())),
+        });
+        assert!(app.store.devices.is_empty());
+        assert!(app.store.snapshots.is_empty());
+        assert!(app.view.toast.is_none());
+    }
+
+    #[test]
+    fn clearing_cache_discards_a_pending_reply() {
+        let mut app = test_app(Page::Overview);
+        let ip = "192.0.2.1";
+        app.store.upsert_device(ip, None, 1);
+        app.refreshing = Some(RefreshState);
+        app.apply_actions(vec![UiAction::ClearCache]);
+        app.handle_msg(BgMsg::Refresh {
+            ip: ip.into(),
+            manual: true,
+            result: Err("timeout".into()),
+        });
+        assert!(app.store.snapshots.is_empty());
+        assert!(!app.any_network_task());
+        assert_eq!(app.store.active_ip.as_deref(), Some(ip));
+    }
+
+    fn apps_text(app: &mut YktvRootApp) -> Vec<String> {
+        let ctx = Context::default();
+        art::style(&ctx);
+        frame(app, &ctx, vec![])
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn apps_distinguish_visible_background_and_cached_state() {
+        let mut app = test_app(Page::Apps);
+        let ip = "192.0.2.1";
+        let runtime = manager::AppRuntime {
+            available: true,
+            running: true,
+            version: Some("1.2.3".into()),
+            ..Default::default()
+        };
+        let apps = BTreeMap::from([
+            ("youtube".into(), runtime.clone()),
+            (
+                "netflix".into(),
+                manager::AppRuntime {
+                    visible: true,
+                    ..runtime
+                },
+            ),
+        ]);
+        app.store
+            .apply_snapshot_success(ip, DeviceInfo::default(), apps, 100);
+        let live = apps_text(&mut app);
+        assert!(live.iter().any(|s| s == "On screen: Netflix"), "{live:?}");
+        assert!(live.iter().any(|s| s == "Running"));
+        app.store.apply_snapshot_error(ip, "timeout".into(), 120);
+        let cached = apps_text(&mut app);
+        assert!(cached
+            .iter()
+            .any(|s| s.contains("Offline") && s.contains("cached")));
+        assert!(cached.iter().any(|s| s == "1.2.3"));
+        assert!(!cached
+            .iter()
+            .any(|s| s.starts_with("On screen")
+                || matches!(s.as_str(), "Running" | "Close" | "Launch")));
+    }
+
+    #[test]
     fn saved_device_name_and_details_are_on_separate_lines() {
         for compact in [false, true] {
             for width in [580., 980.] {
@@ -4814,8 +4917,8 @@ mod tests {
                 let mut app = test_app(Page::Devices);
                 app.store.compact_rows = compact;
                 let info = DeviceInfo {
-                    name: Some("Living Room".into()),
-                    model_name: Some("Test Model".into()),
+                    name: Some("Living Room ".repeat(20)),
+                    model_name: Some("Test Model ".repeat(20)),
                     ..Default::default()
                 };
                 app.store.upsert_device("192.0.2.1", Some(&info), 1);
@@ -4842,6 +4945,11 @@ mod tests {
                 };
                 let name = bounds("Living Room");
                 let details = bounds("Test Model");
+                let select = bounds("Selected");
+                assert!(
+                    name.right() < select.left() && details.right() < select.left(),
+                    "{name:?} {details:?} {select:?}"
+                );
                 assert!(
                     name.bottom() <= details.top(),
                     "{compact} {width} {name:?} {details:?}"
