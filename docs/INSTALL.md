@@ -187,6 +187,6 @@ If `sdbd.service` is not running after a reboot on modified Tizen TVs, SDB port 
 2. On **Overview** press **Scan local network**, or add the TV IP on **Devices**.
 3. Open **Settings → System & tools** and install any missing required tool.
 4. Run **Probe**, then **Root → Obtain root** (if you need the root tools).
-5. Use **Telemetry** (dry-run first) or **Home & Apps** as needed.
+5. Use **Tracking** (dry-run first), **Software** (preview removal first), or **Remote** as needed.
 
 For CLI usage, profiles, safety defaults and telemetry details see the main [README](../README.md) and [docs/PROFILES.md](PROFILES.md).

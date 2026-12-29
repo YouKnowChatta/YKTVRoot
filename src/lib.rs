@@ -9,6 +9,7 @@ pub mod http;
 pub mod manager;
 pub mod model;
 pub mod probe;
+pub mod remote;
 pub mod requirements;
 pub mod sdb;
 pub mod telemetry;

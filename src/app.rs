@@ -6,7 +6,8 @@ use crate::config::{
 };
 use crate::discover::{discover_tvs, DiscoveredTv, DiscoveryReport};
 use crate::home::{
-    self, AppLaunchResult, HomeSetResult, HomeState, WgtInfo, WgtInstallResult, STOCK_HOME_APP,
+    self, AppLaunchResult, HomeSetResult, HomeState, PackageRemovalReport, RemovalStatus, WgtInfo,
+    WgtInstallResult, STOCK_HOME_APP, YKTV_HOME_APP,
 };
 use crate::manager::{
     self, format_age, format_clock, now_unix, DeviceSnapshot, ManagerStore, APP_CATEGORIES, PRESETS,
@@ -15,6 +16,7 @@ use crate::model::{
     CheckStatus, DeviceInfo, DeviceProfile, ProbeReport, ProfileStatus, RootProof,
     TelemetryApplyResult, TelemetryScan,
 };
+use crate::remote::{self, KeyResult};
 use crate::requirements::{detect_system, RequirementCheck, SystemReport};
 use crate::telemetry::{
     all_group_ids, all_groups, default_group_ids, group_match_count, plan_for_scan, GroupKind,
@@ -34,6 +36,7 @@ enum Page {
     Overview,
     Devices,
     Apps,
+    Remote,
     Probe,
     Root,
     HomeApps,
@@ -46,7 +49,10 @@ enum Page {
 
 impl Page {
     const SECTIONS: [(&'static str, &'static [Page]); 3] = [
-        ("MANAGE", &[Page::Overview, Page::Devices, Page::Apps]),
+        (
+            "MANAGE",
+            &[Page::Overview, Page::Devices, Page::Apps, Page::Remote],
+        ),
         (
             "TV TOOLS",
             &[
@@ -65,10 +71,11 @@ impl Page {
             Self::Overview => "Overview",
             Self::Devices => "Devices",
             Self::Apps => "Apps",
+            Self::Remote => "Remote",
             Self::Probe => "Probe",
             Self::Root => "Root",
-            Self::HomeApps => "Home & Apps",
-            Self::Telemetry => "Telemetry",
+            Self::HomeApps => "Software",
+            Self::Telemetry => "Tracking",
             Self::Shell => "Shell",
             Self::Activity => "Activity",
             Self::Profiles => "Profiles",
@@ -81,10 +88,11 @@ impl Page {
             "overview" => Some(Self::Overview),
             "devices" | "device" | "discover" => Some(Self::Devices),
             "apps" | "applications" => Some(Self::Apps),
+            "remote" | "control" => Some(Self::Remote),
             "probe" => Some(Self::Probe),
             "root" | "exploit" => Some(Self::Root),
-            "home" | "home-apps" | "homeapps" | "launcher" => Some(Self::HomeApps),
-            "telemetry" | "cleanup" => Some(Self::Telemetry),
+            "home" | "home-apps" | "homeapps" | "launcher" | "software" => Some(Self::HomeApps),
+            "telemetry" | "cleanup" | "tracking" => Some(Self::Telemetry),
             "shell" | "root-shell" => Some(Self::Shell),
             "activity" | "log" | "logs" => Some(Self::Activity),
             "profiles" => Some(Self::Profiles),
@@ -104,6 +112,9 @@ enum TaskKind {
     HomeScan,
     HomeSign,
     HomeInstall,
+    HomeRemove,
+    RemoteKey,
+    RemoteWake,
     HomeProvision,
     HomeSet,
     HomeLaunch,
@@ -140,6 +151,7 @@ enum ShellLineKind {
 enum HomeModal {
     None,
     Install(WgtInfo),
+    Remove(Vec<String>),
     SetHome { target: String, startup: bool },
 }
 
@@ -160,6 +172,9 @@ enum BgMsg {
     HomeSign(Result<(WgtInfo, PathBuf), String>),
     HomeProvision(Result<String, String>),
     HomeInstall(Result<(WgtInstallResult, RootProof), String>),
+    HomeRemove(Result<(PackageRemovalReport, RootProof), String>),
+    RemoteKey(Result<(KeyResult, RootProof), String>),
+    RemoteWake(Result<(), String>),
     HomeSet {
         target_app: String,
         startup: bool,
@@ -227,6 +242,12 @@ enum UiAction {
     SignWgt,
     ProvisionCerts,
     InstallWgt,
+    RemovePackages {
+        ids: Vec<String>,
+        dry_run: bool,
+    },
+    RemoteKey(String),
+    RemoteWake,
     HomeSet {
         target: String,
         startup: bool,
@@ -311,6 +332,8 @@ struct ViewState {
     home_app_filter_scan: String,
     home_app_filter_valid: bool,
     home_previous_op: Option<String>,
+    selected_packages: BTreeSet<String>,
+    package_filter: String,
     shell_input: String,
     shell_lines: Vec<ShellLine>,
     shell_history: Vec<String>,
@@ -350,6 +373,8 @@ impl ViewState {
             home_app_filter_scan: String::new(),
             home_app_filter_valid: false,
             home_previous_op: None,
+            selected_packages: BTreeSet::new(),
+            package_filter: String::new(),
             shell_input: String::new(),
             shell_lines: Vec::new(),
             shell_history: Vec::new(),
@@ -416,6 +441,10 @@ pub struct YktvRootApp {
     home_set_result: Option<HomeSetResult>,
     home_action_error: Option<String>,
     launch_result: Option<AppLaunchResult>,
+    removal_report: Option<PackageRemovalReport>,
+    removal_error: Option<String>,
+    remote_result: Option<KeyResult>,
+    remote_error: Option<String>,
 }
 
 impl YktvRootApp {
@@ -470,6 +499,10 @@ impl YktvRootApp {
             home_set_result: None,
             home_action_error: None,
             launch_result: None,
+            removal_report: None,
+            removal_error: None,
+            remote_result: None,
+            remote_error: None,
         }
     }
 
@@ -510,6 +543,10 @@ impl YktvRootApp {
             home_set_result: None,
             home_action_error: None,
             launch_result: None,
+            removal_report: None,
+            removal_error: None,
+            remote_result: None,
+            remote_error: None,
         }
     }
 
@@ -652,7 +689,12 @@ impl YktvRootApp {
         self.home_set_result = None;
         self.home_action_error = None;
         self.launch_result = None;
+        self.removal_report = None;
+        self.removal_error = None;
+        self.remote_result = None;
+        self.remote_error = None;
         self.view.home_previous_op = None;
+        self.view.selected_packages.clear();
         self.view.home_target_input.clear();
         self.view.confirm_apply = false;
         self.view.undo_pending = None;
@@ -915,6 +957,78 @@ impl YktvRootApp {
             let result = perform_install_wgt(&target, &req, &runtime, &path, log);
             let _ = tx.send(BgMsg::HomeInstall(result));
         });
+    }
+
+    fn start_remove_packages(&mut self, ids: Vec<String>, dry_run: bool) {
+        let Some(state) = self.home_state.clone() else {
+            self.toast("Scan Software first.", true);
+            return;
+        };
+        if let Err(error) = home::selected_removable_packages(&state, &ids) {
+            self.toast(error, true);
+            return;
+        }
+        let req = match self.root_request() {
+            Ok(req) => req,
+            Err(error) => {
+                self.toast(error, true);
+                return;
+            }
+        };
+        let runtime = self.runtime();
+        let target = self.config.host.clone();
+        self.removal_error = None;
+        let device = self.active_name();
+        let verb = if dry_run { "Previewing" } else { "Removing" };
+        self.add_activity(&device, format!("{verb} {} selected packages", ids.len()));
+        self.spawn(TaskKind::HomeRemove, verb, move |tx, log| {
+            let report =
+                home::perform_remove_packages(&target, &req, &runtime, &state, &ids, dry_run, log);
+            let _ = tx.send(BgMsg::HomeRemove(report));
+        });
+    }
+
+    fn start_remote_key(&mut self, id: String) {
+        let req = match self.root_request() {
+            Ok(req) => req,
+            Err(error) => {
+                self.remote_error = Some(error.clone());
+                self.toast(error, true);
+                return;
+            }
+        };
+        let runtime = self.runtime();
+        self.remote_error = None;
+        let device = self.active_name();
+        self.add_activity(&device, format!("Remote key {id}"));
+        self.spawn(TaskKind::RemoteKey, "Sending remote key", move |tx, log| {
+            let result = remote::perform_root_key(&req, &runtime, &id, log);
+            let _ = tx.send(BgMsg::RemoteKey(result));
+        });
+    }
+
+    fn start_remote_wake(&mut self) {
+        let mac = self
+            .store
+            .active_snapshot()
+            .and_then(|snapshot| snapshot.info.as_ref())
+            .and_then(|info| info.wifi_mac.clone());
+        let Some(mac) = mac else {
+            self.remote_error =
+                Some("No saved TV Wi-Fi MAC. Refresh the TV while it is on first.".to_string());
+            return;
+        };
+        self.remote_error = None;
+        let device = self.active_name();
+        self.add_activity(&device, "Sending wake packet");
+        self.spawn(
+            TaskKind::RemoteWake,
+            "Sending wake packet",
+            move |tx, _log| {
+                let result = remote::send_wake(&mac);
+                let _ = tx.send(BgMsg::RemoteWake(result));
+            },
+        );
     }
 
     fn start_home_set(&mut self, target_app: String, startup: bool) {
@@ -1367,6 +1481,11 @@ impl YktvRootApp {
                         {
                             self.view.home_target_input = state.current_home().to_string();
                         }
+                        self.view.selected_packages.retain(|id| {
+                            state.packages.iter().any(|pkg| {
+                                &pkg.id == id && home::package_removal_block(&state, pkg).is_none()
+                            })
+                        });
                         self.home_state = Some(state);
                         self.home_error = None;
                     }
@@ -1442,6 +1561,96 @@ impl YktvRootApp {
                         let device = self.active_name();
                         self.add_activity(&device, format!("WGT install failed: {e}"));
                         self.toast(format!("WGT install failed: {e}"), true);
+                    }
+                }
+            }
+            BgMsg::HomeRemove(result) => {
+                self.task = None;
+                match result {
+                    Ok((report, proof)) => {
+                        let removed = report
+                            .entries
+                            .iter()
+                            .filter(|entry| entry.status == RemovalStatus::Removed)
+                            .count();
+                        let skipped = report
+                            .entries
+                            .iter()
+                            .filter(|entry| entry.status == RemovalStatus::Skipped)
+                            .count();
+                        let failed = report
+                            .entries
+                            .iter()
+                            .filter(|entry| entry.status == RemovalStatus::Failed)
+                            .count();
+                        let message = if report.dry_run {
+                            format!(
+                                "Removal preview: {} eligible, {skipped} protected or unavailable",
+                                report
+                                    .entries
+                                    .iter()
+                                    .filter(|entry| entry.status == RemovalStatus::WouldRemove)
+                                    .count()
+                            )
+                        } else {
+                            format!("Software removal: {removed} verified, {skipped} skipped, {failed} failed")
+                        };
+                        let device = self.active_name();
+                        self.add_activity(&device, &message);
+                        self.toast(&message, failed > 0 || !proof.cleanup.all_absent());
+                        let dry_run = report.dry_run;
+                        self.removal_report = Some(report);
+                        self.removal_error = None;
+                        if !dry_run {
+                            self.view.selected_packages.clear();
+                            self.start_home_scan();
+                        }
+                    }
+                    Err(error) => {
+                        self.removal_error = Some(error.clone());
+                        let device = self.active_name();
+                        self.add_activity(&device, format!("Software removal failed: {error}"));
+                        self.toast(format!("Software removal failed: {error}"), true);
+                    }
+                }
+            }
+            BgMsg::RemoteKey(result) => {
+                self.task = None;
+                match result {
+                    Ok((key, proof)) => {
+                        let message = if key.accepted {
+                            format!("Remote key {} accepted", key.id)
+                        } else {
+                            format!("Remote key {} was not accepted", key.id)
+                        };
+                        self.remote_error = (!key.accepted).then_some(message.clone());
+                        self.remote_result = Some(key);
+                        let device = self.active_name();
+                        self.add_activity(&device, &message);
+                        self.toast(
+                            message,
+                            !self.remote_result.as_ref().is_some_and(|key| key.accepted)
+                                || !proof.cleanup.all_absent(),
+                        );
+                    }
+                    Err(error) => {
+                        self.remote_error = Some(error.clone());
+                        let device = self.active_name();
+                        self.add_activity(&device, format!("Remote failed: {error}"));
+                        self.toast(format!("Remote failed: {error}"), true);
+                    }
+                }
+            }
+            BgMsg::RemoteWake(result) => {
+                self.task = None;
+                match result {
+                    Ok(()) => {
+                        self.toast("Wake packet sent; check TV power state.", false);
+                        self.start_refresh(false);
+                    }
+                    Err(error) => {
+                        self.remote_error = Some(error.clone());
+                        self.toast(format!("Wake failed: {error}"), true);
                     }
                 }
             }
@@ -1787,6 +1996,11 @@ impl YktvRootApp {
                 UiAction::SignWgt => self.start_wgt_sign(),
                 UiAction::ProvisionCerts => self.start_provision_certs(),
                 UiAction::InstallWgt => self.start_wgt_install(),
+                UiAction::RemovePackages { ids, dry_run } => {
+                    self.start_remove_packages(ids, dry_run)
+                }
+                UiAction::RemoteKey(id) => self.start_remote_key(id),
+                UiAction::RemoteWake => self.start_remote_wake(),
                 UiAction::HomeSet { target, startup } => self.start_home_set(target, startup),
                 UiAction::HomeLaunch { app_id } => self.start_home_launch(app_id),
                 UiAction::ShellRun(cmd) => self.start_shell(cmd),
@@ -1958,6 +2172,7 @@ impl YktvRootApp {
                             .show(ui, |ui| match page {
                                 Page::Overview => self.page_overview(ui, &mut actions),
                                 Page::Devices => self.page_devices(ui, &mut actions),
+                                Page::Remote => self.page_remote(ui, &mut actions),
                                 Page::Probe => self.page_probe(ui, &mut actions),
                                 Page::Root => self.page_root(ui, &mut actions),
                                 Page::HomeApps => self.page_home(ui, &mut actions),
@@ -3123,6 +3338,116 @@ impl YktvRootApp {
         }
     }
 
+    fn page_remote(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
+        let can_send = !self.busy() && self.root_verified();
+        let can_wake = !self.busy()
+            && self
+                .store
+                .active_snapshot()
+                .and_then(|snapshot| snapshot.info.as_ref())
+                .and_then(|info| info.wifi_mac.as_deref())
+                .is_some();
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                heading(ui, "Unpaired TV remote");
+                chip(ui, "ROOT KEY INJECTION", MINT);
+            });
+            muted(ui, "Uses the TV window manager's key method through temporary root. No pairing prompt. Each press waits for a fresh root run and staging cleanup.");
+            if !self.root_verified() {
+                ui.add_space(5.);
+                if secondary(ui, "Open Root setup").clicked() {
+                    actions.push(UiAction::SetPage(Page::Root));
+                }
+            }
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(can_wake, Button::new("Wake TV")).clicked() {
+                    actions.push(UiAction::RemoteWake);
+                }
+                if ui.add_enabled(can_send, Button::new("Power off")).clicked() {
+                    actions.push(UiAction::RemoteKey("power_off".into()));
+                }
+                if !can_wake {
+                    tiny(ui, "Refresh once while the TV is on to save its Wi-Fi MAC for Wake.");
+                }
+            });
+        });
+        ui.add_space(10.);
+        for (title, rows) in [
+            (
+                "Navigation",
+                &[
+                    &["home", "menu", "info", "source"][..],
+                    &["up"][..],
+                    &["left", "select", "right"][..],
+                    &["down"][..],
+                    &["back"][..],
+                ][..],
+            ),
+            ("Sound", &[&["volume_down", "mute", "volume_up"][..]][..]),
+            (
+                "Playback",
+                &[
+                    &["rewind", "play", "pause", "fast_forward"][..],
+                    &["previous", "stop", "next"][..],
+                ][..],
+            ),
+        ] {
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                heading(ui, title);
+                for row in rows {
+                    ui.horizontal_wrapped(|ui| {
+                        for id in *row {
+                            let key = remote::key_by_id(id).expect("remote button has a known key");
+                            if ui
+                                .add_enabled(
+                                    can_send,
+                                    Button::new(key.label).min_size(vec2(88., 38.)),
+                                )
+                                .clicked()
+                            {
+                                actions.push(UiAction::RemoteKey((*id).to_string()));
+                            }
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.);
+        }
+        if let Some(error) = &self.remote_error {
+            ui.label(RichText::new(error).color(DANGER).size(13.));
+        }
+        if let Some(key) = &self.remote_result {
+            ui.horizontal_wrapped(|ui| {
+                chip(
+                    ui,
+                    if key.accepted {
+                        "KEY ACCEPTED"
+                    } else {
+                        "KEY REJECTED"
+                    },
+                    if key.accepted { MINT } else { DANGER },
+                );
+                chip(
+                    ui,
+                    if key.cleanup_ok {
+                        "STAGING CLEAN"
+                    } else {
+                        "CLEANUP CHECK"
+                    },
+                    if key.cleanup_ok { MINT } else { WARN },
+                );
+            });
+            CollapsingHeader::new("Last key output")
+                .id_salt("remote_last_key")
+                .show(ui, |ui| {
+                    ui.label(RichText::new(&key.raw_output).monospace().size(12.));
+                });
+        }
+    }
+
     fn page_home(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
         let sign_template = self.active_sign_template();
         let signer_label = sign_template.clone().unwrap_or_else(|| {
@@ -3150,7 +3475,7 @@ impl YktvRootApp {
             });
             muted(
                 ui,
-                "Install a signed home-screen widget or sign an unsigned .wgt locally.",
+                "Drop a signed YKTV .wgt here, or enter its path. Inspect, install, then choose YKTV as Home.",
             );
             ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
@@ -3371,6 +3696,16 @@ impl YktvRootApp {
                     if secondary(ui, "Stock Home").clicked() {
                         self.view.home_target_input = STOCK_HOME_APP.to_string();
                     }
+                    if state.apps.iter().any(|app| app.app_id == YKTV_HOME_APP)
+                        && action_enabled(
+                            ui,
+                            !self.busy() && self.root_verified(),
+                            "Make YKTV Home…",
+                        )
+                        .clicked()
+                    {
+                        set_home = Some((YKTV_HOME_APP.to_string(), true));
+                    }
                     if let Some(prev) = self.view.home_previous_op.clone() {
                         if prev != state.current_home()
                             && ui
@@ -3575,6 +3910,98 @@ impl YktvRootApp {
                 }
             });
             actions.extend(launch_actions);
+            ui.add_space(12.);
+            let removable: Vec<_> = state
+                .packages
+                .iter()
+                .filter(|pkg| matches!(pkg.kind.as_str(), "wgt" | "tpk" | "rpk"))
+                .filter(|pkg| {
+                    let query = self.view.package_filter.trim().to_ascii_lowercase();
+                    query.is_empty()
+                        || pkg.id.to_ascii_lowercase().contains(&query)
+                        || pkg.name.to_ascii_lowercase().contains(&query)
+                })
+                .collect();
+            let selected: Vec<String> = self.view.selected_packages.iter().cloned().collect();
+            let preview_ready = self.removal_report.as_ref().is_some_and(|report| {
+                report.dry_run
+                    && report
+                        .entries
+                        .iter()
+                        .map(|entry| &entry.id)
+                        .eq(selected.iter())
+                    && report
+                        .entries
+                        .iter()
+                        .any(|entry| entry.status == RemovalStatus::WouldRemove)
+            });
+            let can_preview = !self.busy() && self.root_verified() && !selected.is_empty();
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    heading(ui, "Remove installed software");
+                    chip(ui, &format!("{} selected", selected.len()), SOFT);
+                });
+                muted(ui, "Select packages, preview the TV's removable flags, then remove only those it allows. Current Home, startup and core controls are locked.");
+                ui.add_space(5.);
+                ui.add(TextEdit::singleline(&mut self.view.package_filter)
+                    .hint_text("Filter packages by name or ID")
+                    .desired_width(320.));
+                ScrollArea::vertical()
+                    .id_salt("software_packages")
+                    .max_height(280.)
+                    .show(ui, |ui| {
+                        for pkg in &removable {
+                            let blocked = home::package_removal_block(&state, pkg);
+                            let mut checked = self.view.selected_packages.contains(&pkg.id);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.add_enabled(blocked.is_none(), Checkbox::new(&mut checked, "")).changed() {
+                                    if checked {
+                                        self.view.selected_packages.insert(pkg.id.clone());
+                                    } else {
+                                        self.view.selected_packages.remove(&pkg.id);
+                                    }
+                                }
+                                ui.label(RichText::new(if pkg.name.is_empty() { &pkg.id } else { &pkg.name }).strong());
+                                tiny(ui, format!("{} · {}", pkg.id, pkg.kind));
+                                if let Some(reason) = blocked {
+                                    chip(ui, reason, WARN);
+                                }
+                            });
+                        }
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(can_preview, Button::new("Preview removal")).clicked() {
+                        actions.push(UiAction::RemovePackages { ids: selected.clone(), dry_run: true });
+                    }
+                    if action_enabled(ui, preview_ready && !self.busy(), "Remove previewed…").clicked() {
+                        self.view.home_modal = HomeModal::Remove(selected.clone());
+                    }
+                    if ui.small_button("Clear selection").clicked() {
+                        self.view.selected_packages.clear();
+                    }
+                });
+                if let Some(error) = &self.removal_error {
+                    ui.label(RichText::new(error).color(DANGER));
+                }
+                if let Some(report) = &self.removal_report {
+                    ui.separator();
+                    ui.label(RichText::new(if report.dry_run { "Removal preview" } else { "Removal result" }).strong());
+                    for entry in &report.entries {
+                        let (status, color) = match entry.status {
+                            RemovalStatus::WouldRemove => ("eligible", WARN),
+                            RemovalStatus::Removed => ("removed", MINT),
+                            RemovalStatus::Skipped => ("skipped", SOFT),
+                            RemovalStatus::Failed => ("failed", DANGER),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            chip(ui, status, color);
+                            ui.label(&entry.id);
+                            tiny(ui, &entry.detail);
+                        });
+                    }
+                }
+            });
         } else {
             card_pad(18.).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -4604,6 +5031,41 @@ impl YktvRootApp {
                     self.view.home_modal = HomeModal::None;
                 }
             }
+            HomeModal::Remove(ids) => {
+                let mut close = false;
+                let mut remove = false;
+                Window::new("Remove software from TV")
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(540.)
+                    .anchor(Align2::CENTER_CENTER, [0., 0.])
+                    .show(ctx, |ui| {
+                        ui.label(RichText::new("Remove the previewed packages?").strong().size(17.));
+                        for id in &ids {
+                            ui.label(RichText::new(id).monospace().size(12.5));
+                        }
+                        ui.add_space(5.);
+                        ui.label(RichText::new("Uninstalling a package deletes its app data. The TV may refuse preinstalled packages. Current Home and core controls are blocked.").color(WARN).size(12.5));
+                        ui.horizontal(|ui| {
+                            if action(ui, "Remove selected").clicked() {
+                                remove = true;
+                                close = true;
+                            }
+                            if secondary(ui, "Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                if remove {
+                    actions.push(UiAction::RemovePackages {
+                        ids,
+                        dry_run: false,
+                    });
+                }
+                if close {
+                    self.view.home_modal = HomeModal::None;
+                }
+            }
             HomeModal::SetHome { target, startup } => {
                 let current = self
                     .home_state
@@ -4807,6 +5269,16 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_and_software_sections_have_direct_navigation() {
+        assert!(Page::from_id("tracking") == Some(Page::Telemetry));
+        assert!(Page::from_id("software") == Some(Page::HomeApps));
+        assert_eq!(Page::Telemetry.label(), "Tracking");
+        assert_eq!(Page::HomeApps.label(), "Software");
+        assert!(Page::from_id("remote") == Some(Page::Remote));
+        assert_eq!(Page::Remote.label(), "Remote");
+    }
 
     fn test_app(page: Page) -> YktvRootApp {
         let store = ManagerStore {

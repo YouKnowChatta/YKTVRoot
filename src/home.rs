@@ -19,6 +19,7 @@ pub const HOME_HELPER_DEPS: &[u8] = include_bytes!("../assets/home/HomeRouting.d
 const SIGNER_JS: &[u8] = include_bytes!("../assets/signer/sign.js");
 const TIZENJS_ARCHIVE: &[u8] = include_bytes!("../assets/signer/tizenjs.tar.gz");
 pub const STOCK_HOME_APP: &str = "com.samsung.tv.csfs";
+pub const YKTV_HOME_APP: &str = "YKTVLaunch.YKTV";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WgtInfo {
@@ -159,6 +160,31 @@ pub struct AppLaunchResult {
     pub cleanup_ok: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemovalStatus {
+    WouldRemove,
+    Removed,
+    Skipped,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RemovalEntry {
+    pub id: String,
+    pub status: RemovalStatus,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PackageRemovalReport {
+    pub target: String,
+    pub dry_run: bool,
+    pub entries: Vec<RemovalEntry>,
+    pub raw_output: String,
+    pub root_authenticated: bool,
+    pub cleanup_ok: bool,
+}
+
 pub fn with_home_helper(req: &RootRequest) -> RootRequest {
     let mut out = req.clone();
     for (name, bytes) in [
@@ -198,6 +224,97 @@ pub fn valid_package_id(pkg: &str) -> bool {
         && pkg
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+pub fn package_removal_block(state: &HomeState, pkg: &HomePackage) -> Option<&'static str> {
+    let lower = pkg.id.to_ascii_lowercase();
+    if lower == "com.samsung.tv.csfs"
+        || lower.starts_with("org.tizen.")
+        || lower.starts_with("com.samsung.tv.coba.")
+        || lower.starts_with("com.samsung.tv.home.")
+        || lower.contains("display-manager")
+        || lower.contains("drm")
+        || lower.contains("launcher")
+    {
+        return Some("core TV package");
+    }
+    for app_id in [
+        state.home_op.as_deref(),
+        state.home_appid_system.as_deref(),
+        state.home_appid_user.as_deref(),
+        state.startup_appid_system.as_deref(),
+        state.startup_appid_user.as_deref(),
+        state.booting_appid_backup.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if app_id == pkg.id
+            || app_id
+                .strip_prefix(&pkg.id)
+                .is_some_and(|s| s.starts_with('.'))
+        {
+            return Some("active Home or startup package");
+        }
+    }
+    None
+}
+
+pub fn selected_removable_packages(
+    state: &HomeState,
+    ids: &[String],
+) -> Result<Vec<HomePackage>, String> {
+    let mut selected = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for id in ids {
+        if !valid_package_id(id) {
+            return Err(format!("invalid package id: {id}"));
+        }
+        let pkg = state
+            .packages
+            .iter()
+            .find(|pkg| &pkg.id == id)
+            .ok_or_else(|| format!("package no longer in scan: {id}"))?;
+        if let Some(reason) = package_removal_block(state, pkg) {
+            return Err(format!("cannot remove {id}: {reason}"));
+        }
+        if seen.insert(id.clone()) {
+            selected.push(pkg.clone());
+        }
+    }
+    if selected.is_empty() {
+        return Err("select at least one package".to_string());
+    }
+    Ok(selected)
+}
+
+pub fn parse_removal_output(target: &str, dry_run: bool, output: &str) -> PackageRemovalReport {
+    let entries = output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '|');
+            let status = match fields.next()? {
+                "WOULD_REMOVE" => RemovalStatus::WouldRemove,
+                "REMOVED" => RemovalStatus::Removed,
+                "SKIP" => RemovalStatus::Skipped,
+                "FAILED" => RemovalStatus::Failed,
+                _ => return None,
+            };
+            Some(RemovalEntry {
+                id: fields.next()?.to_string(),
+                status,
+                detail: fields.next().unwrap_or("").to_string(),
+            })
+        })
+        .collect();
+    PackageRemovalReport {
+        target: target.to_string(),
+        dry_run,
+        entries,
+        raw_output: output.to_string(),
+        root_authenticated: false,
+        cleanup_ok: false,
+    }
 }
 
 fn tag_slice<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
@@ -882,6 +999,119 @@ pub fn perform_install_wgt(
     Ok((result, proof))
 }
 
+fn build_removal_script(packages: &[HomePackage], dry_run: bool) -> String {
+    let ids = packages
+        .iter()
+        .map(|pkg| pkg.id.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    r#"#!/bin/sh
+set -u
+echo '=== YKTVROOT_PACKAGE_REMOVAL_BEGIN ==='
+echo -n User > /proc/self/attr/current 2>/dev/null || true
+home_values=$(/usr/bin/dotnet __YKTVROOT_STAGING__/HomeRouting.dll query 2>/dev/null | sed -n 's/.*home_op=//p')
+echo -n System > /proc/self/attr/current 2>/dev/null || true
+for layer in system user; do
+  for key in db/appfw/home_appid db/appfw/startup_appid; do
+    value=$(buxton2ctl get "$layer" "$key" 2>/dev/null | sed -n 's/.*String: //p')
+    [ -z "$value" ] || home_values="$home_values $value"
+  done
+done
+backup_home=$(buxton2ctl get system db/appfw/booting_appid_backup 2>/dev/null | sed -n 's/.*String: //p')
+[ -z "$backup_home" ] || home_values="$home_values $backup_home"
+if [ -z "$home_values" ]; then
+  echo 'FATAL|home assignment unavailable'
+  exit 1
+fi
+if ! command -v pkginfo >/dev/null 2>&1 || ! command -v pkgcmd >/dev/null 2>&1; then
+  echo 'FATAL|package tools unavailable'
+  exit 1
+fi
+while IFS= read -r pkg; do
+  [ -z "$pkg" ] && continue
+  case "$pkg" in
+    *[!A-Za-z0-9._-]*|com.samsung.tv.csfs|org.tizen.*|com.samsung.tv.coba.*|com.samsung.tv.home.*|*display-manager*|*drm*|*launcher*)
+      echo "SKIP|$pkg|core or invalid package"; continue ;;
+  esac
+  active=0
+  for app in $home_values; do
+    case "$app" in "$pkg"|"$pkg".*) active=1 ;; esac
+  done
+  if [ "$active" -eq 1 ]; then
+    echo "SKIP|$pkg|active Home or startup"; continue
+  fi
+  if ! pkgcmd -l 2>/dev/null | grep -F -q "pkgid [$pkg]"; then
+    echo "SKIP|$pkg|already absent"; continue
+  fi
+  metadata=$(pkginfo --pkg "$pkg" 2>&1)
+  if ! printf '%s\n' "$metadata" | grep -Eiq '^[[:space:]]*Removable:[[:space:]]*1([[:space:]]|$)' ||
+     ! printf '%s\n' "$metadata" | grep -Eiq '^[[:space:]]*Preload:[[:space:]]*0([[:space:]]|$)' ||
+     ! printf '%s\n' "$metadata" | grep -Eiq '^[[:space:]]*Readonly:[[:space:]]*0([[:space:]]|$)' ||
+     ! printf '%s\n' "$metadata" | grep -Eiq '^[[:space:]]*system:[[:space:]]*0([[:space:]]|$)'; then
+    echo "SKIP|$pkg|TV marks package as preloaded, protected, or metadata is unavailable"; continue
+  fi
+  if [ '__DRY_RUN__' = 1 ]; then
+    echo "WOULD_REMOVE|$pkg|TV reports removable"; continue
+  fi
+  pkgcmd -u -n "$pkg" >/dev/null 2>&1
+  rc=$?
+  if pkgcmd -l 2>/dev/null | grep -F -q "pkgid [$pkg]"; then
+    echo "FAILED|$pkg|pkgcmd rc=$rc, package remains"
+  else
+    echo "REMOVED|$pkg|verified absent"
+  fi
+done <<'YKTVROOT_PACKAGE_IDS'
+__PACKAGE_IDS__
+YKTVROOT_PACKAGE_IDS
+echo '=== YKTVROOT_PACKAGE_REMOVAL_END ==='
+"#
+    .replace("__PACKAGE_IDS__", &ids)
+    .replace("__DRY_RUN__", if dry_run { "1" } else { "0" })
+}
+
+pub fn perform_remove_packages(
+    target: &str,
+    req: &RootRequest,
+    runtime: &str,
+    state: &HomeState,
+    ids: &[String],
+    dry_run: bool,
+    log: &mut dyn FnMut(&str),
+) -> Result<(PackageRemovalReport, RootProof), String> {
+    if state.target != target {
+        return Err("package scan belongs to a different TV".to_string());
+    }
+    let selected = selected_removable_packages(state, ids)?;
+    let mut req = with_home_helper(req);
+    req.output_timeout_s = req.output_timeout_s.max(120);
+    let script = build_removal_script(&selected, dry_run);
+    let proof = archive_root_exec(&req, runtime, &script, log)?;
+    if !proof.authenticated_root {
+        return Err("root was not authenticated during package removal".to_string());
+    }
+    if !proof
+        .command_output
+        .contains("=== YKTVROOT_PACKAGE_REMOVAL_END ===")
+    {
+        return Err(format!(
+            "package removal did not complete: {}",
+            proof.command_output
+        ));
+    }
+    let mut report = parse_removal_output(target, dry_run, &proof.command_output);
+    if !report
+        .entries
+        .iter()
+        .map(|entry| &entry.id)
+        .eq(selected.iter().map(|pkg| &pkg.id))
+    {
+        return Err("package removal returned an incomplete result".to_string());
+    }
+    report.root_authenticated = true;
+    report.cleanup_ok = proof.cleanup.all_absent();
+    Ok((report, proof))
+}
+
 fn build_set_home_script(target_app: &str, set_startup: bool) -> String {
     let startup = if set_startup { "1" } else { "0" };
     format!(
@@ -1173,6 +1403,68 @@ uid=5001 home_op=YKTVLaunch.YKTV
         assert!(!valid_app_id("foo bar"));
         assert!(valid_package_id("CoastLnchr"));
         assert!(!valid_package_id("../etc"));
+    }
+
+    #[test]
+    fn removal_selection_rejects_core_active_and_unknown_packages() {
+        let state = HomeState {
+            packages: vec![
+                HomePackage {
+                    id: "com.samsung.health".into(),
+                    kind: "wgt".into(),
+                    ..Default::default()
+                },
+                HomePackage {
+                    id: "com.samsung.tv.csfs".into(),
+                    kind: "tpk".into(),
+                    ..Default::default()
+                },
+                HomePackage {
+                    id: "CoastLnchr".into(),
+                    kind: "wgt".into(),
+                    ..Default::default()
+                },
+            ],
+            home_op: Some("CoastLnchr.Coast".into()),
+            startup_appid_system: Some("CoastLnchr.Coast".into()),
+            ..Default::default()
+        };
+        let selected = selected_removable_packages(&state, &["com.samsung.health".into()]).unwrap();
+        assert_eq!(selected[0].id, "com.samsung.health");
+        for id in [
+            "com.samsung.tv.csfs",
+            "CoastLnchr",
+            "not.installed",
+            "bad;id",
+        ] {
+            assert!(
+                selected_removable_packages(&state, &[id.into()]).is_err(),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn removal_report_distinguishes_preview_success_and_refusal() {
+        let output = "WOULD_REMOVE|com.samsung.health|removable\nREMOVED|user.app|verified absent\nSKIP|protected.app|preloaded\nFAILED|other.app|pkgcmd rc=4\n";
+        let report = parse_removal_output("192.0.2.5", true, output);
+        assert_eq!(report.entries.len(), 4);
+        assert_eq!(report.entries[0].status, RemovalStatus::WouldRemove);
+        assert_eq!(report.entries[1].status, RemovalStatus::Removed);
+        assert_eq!(report.entries[2].status, RemovalStatus::Skipped);
+        assert_eq!(report.entries[3].status, RemovalStatus::Failed);
+    }
+
+    #[test]
+    fn removal_script_checks_backup_home_assignment() {
+        let script = build_removal_script(
+            &[HomePackage {
+                id: "user.app".into(),
+                ..Default::default()
+            }],
+            true,
+        );
+        assert!(script.contains("db/appfw/booting_appid_backup"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # YKTVRoot
 
-YKTVRoot is a desktop app for the Samsung U8000F. You can see what's open on the TV, check its power state, launch or close apps from your computer, and use the root tools for temporary root access, a root shell, and telemetry control.
+YKTVRoot is a desktop app for the Samsung U8000F. You can see what's open on the TV, check its power state, launch or close apps from your computer, and use the root tools for temporary root access, a root shell, tracking control, and software management.
 
 **The Samsung UN50U8000FBXZA running Tizen 9 is the only confirmed model so far.**
 
@@ -27,15 +27,23 @@ YKTVRoot checks eight apps using the TV's local REST and DIAL interfaces. If you
 
 These controls work without root access or a companion app on the TV. The separate root tools can change system settings. You don't need them for the steps above.
 
+## Remote control without pairing
+
+Open **Remote** to wake a saved TV with Wake-on-LAN or send navigation, Home, Back, sound, playback and power-off keys. Key presses use the TV's root window-manager method and do not show a pairing prompt. Run **Root → Obtain root** first. Each press starts a fresh root run, so this is slower than a paired remote. Wake needs the TV's Wi-Fi MAC captured during a successful refresh. The TV's Developer Mode must allow this computer's IP, and SDB port 26101 must be reachable for key presses. The current confirmed key list does not include number keys or direct HDMI selection.
+
 ## Root tools
 
-On the confirmed Samsung U8000F (UN50U8000FBXZA) running Tizen 9, the **Root** page can obtain temporary `uid=0` access, verify staging cleanup, and open a root shell. The **Telemetry** page can scan the TV's current state and preview cleanup with Dry-run before applying anything. Use root tools only on a TV you own or are authorized to test.
+On the confirmed Samsung U8000F (UN50U8000FBXZA) running Tizen 9, the **Root** page can obtain temporary `uid=0` access, verify staging cleanup, and open a root shell. **Tracking** scans the TV's current state and previews reversible cleanup with Dry-run before applying anything. Use root tools only on a TV you own or are authorized to test.
+
+## Remove installed software
+
+Open **Software → Scan Home & Apps**, select packages in **Remove installed software**, and choose **Preview removal**. The TV must report a package as removable, non-preloaded, writable and non-system before **Remove previewed** can remove it. YKTVRoot blocks the current Home, startup and known core UI packages. The TV may still refuse an uninstall, and the result shows that refusal. Uninstalling an app deletes its app data. For tracking and optional Samsung services that cannot be uninstalled, use **Tracking** to disable selected groups and save an undo log. [Samsung says preinstalled apps cannot be removed through its supported TV installation path](https://developer.samsung.com/smarttv/develop/faq/application-installation.html).
 
 ## Install the YKTV launcher
 
 [YKTV](https://github.com/YouKnowChatta/YKTV) is a separate home screen for Samsung TVs running Tizen 9. To try it first, open the [browser demo](https://youknowchatta.github.io/YKTV/).
 
-For a TV install, follow the [Tizen Studio instructions](https://github.com/YouKnowChatta/YKTV/blob/main/INSTALL.md#standard-developer-installation). Sign the widget with your Samsung TV certificate, install it, then open **YKTV** from **Apps**. The Home button keeps its current behavior.
+For a TV install, follow the [Tizen Studio instructions](https://github.com/YouKnowChatta/YKTV/blob/main/INSTALL.md#standard-developer-installation). Sign the widget with your Samsung TV certificate. In **Software**, drop the signed `.wgt` onto the YKTVRoot window or enter its path, choose **Inspect**, then **Install on TV**. Scan again; when `YKTVLaunch.YKTV` appears, choose **Make YKTV Home** to set Home and startup. Keep the current Home working until the YKTV install and launch verify.
 
 ## Local data
 

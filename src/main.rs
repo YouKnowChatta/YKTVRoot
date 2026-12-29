@@ -20,7 +20,7 @@ use yktvroot::{
 #[command(
     name = "yktvroot",
     version,
-    about = "YKTVRoot - Samsung Tizen TV manager, root, telemetry and home screen toolkit"
+    about = "YKTVRoot - Samsung Tizen TV manager, root, tracking, software and remote toolkit"
 )]
 struct Cli {
     #[arg(
@@ -42,7 +42,7 @@ struct Cli {
     profile: Option<String>,
     #[arg(
         long,
-        help = "Start the desktop UI on a page: overview, devices, apps, probe, root, home, telemetry, shell, activity, profiles, settings"
+        help = "Start the desktop UI on a page: overview, devices, apps, remote, probe, root, software, tracking, shell, activity, profiles, settings"
     )]
     page: Option<String>,
     #[arg(
