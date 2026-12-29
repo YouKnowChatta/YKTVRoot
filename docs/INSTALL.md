@@ -183,10 +183,11 @@ If `sdbd.service` is not running after a reboot on modified Tizen TVs, SDB port 
 
 ## 5. First launch
 
-1. Run `yktvroot`.
-2. On **Overview** press **Scan local network**, or add the TV IP on **Devices**.
-3. Open **Settings → System & tools** and install any missing required tool.
-4. Run **Probe**, then **Root → Obtain root** (if you need the root tools).
-5. Use **Tracking** (dry-run first), **Software** (preview removal first), or **Remote** as needed.
+1. Turn on the TV and run `yktvroot` on a computer on the same network. With no saved TVs, the app scans the local network by default.
+2. Open **Devices** and confirm the selected TV under **Saved TVs**. Use **Scan network** to rescan or **Add by IP** to add a TV manually.
+3. To use root tools, choose **Check root readiness**, then **Run probe**. If Probe reports missing tools, open **Settings → System & tools**.
+4. If Probe reports a closed Smart Development Bridge (SDB) port, follow [the TV setup steps](#4-prepare-the-tv-for-sdb-tools) and run Probe again.
+5. When Probe shows **READY**, choose **Open Root**, then **Obtain root**. Root access is temporary. Each root command requests it again.
+6. After YKTVRoot verifies root, choose **Open Tracking**. Select **Scan TV state**, then **Dry-run** to review tracking changes. For software removal, choose **Open Software**, select **Scan Home & Apps**, select packages under **Remove installed software**, and choose **Preview removal**.
 
 For CLI usage, profiles, safety defaults and telemetry details see the main [README](../README.md) and [docs/PROFILES.md](PROFILES.md).

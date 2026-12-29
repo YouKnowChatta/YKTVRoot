@@ -13,8 +13,8 @@ The launch video shows the desktop manager with sample data and a live root demo
 ## Connect your U8000F
 
 1. Turn on the TV and connect it to the same network as your computer.
-2. Open YKTVRoot on your computer and choose **Devices**.
-3. Under **Saved TVs**, choose **Select** next to your TV. If it's missing, enter its IP address and click **Add by IP**.
+2. Open YKTVRoot. With no saved TVs, it scans the local network by default. To scan again, open **Devices** and choose **Scan network**.
+3. In **Devices**, check which TV is selected under **Saved TVs**. Choose **Select** to switch TVs or **Add by IP** if your TV is missing.
 4. Open **Overview** and click **Refresh**. Check the TV name and power state.
 
 ## Open or close an app
@@ -33,7 +33,12 @@ Open **Remote** to wake a saved TV with Wake-on-LAN or send navigation, Home, Ba
 
 ## Root tools
 
-On the confirmed Samsung U8000F (UN50U8000FBXZA) running Tizen 9, the **Root** page can obtain temporary `uid=0` access, verify staging cleanup, and open a root shell. **Tracking** scans the TV's current state and previews reversible cleanup with Dry-run before applying anything. Use root tools only on a TV you own or are authorized to test.
+On the confirmed Samsung U8000F (UN50U8000FBXZA) running Tizen 9, the **Root** page can obtain temporary `uid=0` access, verify staging cleanup, and open a root shell. Use root tools only on a TV you own or are authorized to test.
+
+1. Choose **Check root readiness** on **Overview** or **Devices**, then choose **Run probe**.
+2. If Probe reports that Smart Development Bridge (SDB) port 26101 is closed, check the TV's Developer Mode and Host PC IP. Fully restart the TV and run Probe again. [Prepare the TV for SDB tools](docs/INSTALL.md#4-prepare-the-tv-for-sdb-tools).
+3. When Probe shows **READY**, choose **Open Root**, then **Obtain root**.
+4. After YKTVRoot verifies root, choose **Open Tracking** to scan TV state and run **Dry-run**. Choose **Open Software** to scan Home & Apps and preview package removal.
 
 ## Remove installed software
 

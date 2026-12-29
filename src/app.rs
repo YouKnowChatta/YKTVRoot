@@ -554,11 +554,21 @@ impl YktvRootApp {
         self.task.is_some()
     }
 
-    fn root_verified(&self) -> bool {
+    fn probe_for_target(&self) -> Option<&ProbeReport> {
+        self.probe
+            .as_ref()
+            .filter(|probe| probe.target == self.config.host.trim())
+    }
+
+    fn root_proof_for_target(&self) -> Option<&RootProof> {
         self.root_proof
             .as_ref()
-            .map(|p| p.authenticated_root)
-            .unwrap_or(false)
+            .filter(|proof| proof.target == self.config.host)
+    }
+
+    fn root_verified(&self) -> bool {
+        self.root_proof_for_target()
+            .is_some_and(|proof| proof.authenticated_root)
     }
 
     fn any_network_task(&self) -> bool {
@@ -2332,6 +2342,17 @@ impl YktvRootApp {
             });
     }
 
+    fn root_readiness_link(&self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
+        if self
+            .store
+            .active_device()
+            .is_some_and(|device| device.ip == self.config.host.trim())
+            && secondary(ui, "Check root readiness").clicked()
+        {
+            actions.push(UiAction::SetPage(Page::Probe));
+        }
+    }
+
     fn page_overview(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
         let now = now_unix();
         let Some(device) = self.store.active_device() else {
@@ -2468,6 +2489,7 @@ impl YktvRootApp {
                     if secondary(ui, "Devices").clicked() {
                         actions.push(UiAction::SetPage(Page::Devices));
                     }
+                    self.root_readiness_link(ui, actions);
                 });
                 if let Some(err) = snapshot.and_then(|s| s.error.as_deref()) {
                     ui.add_space(4.);
@@ -2636,6 +2658,7 @@ impl YktvRootApp {
             });
             return;
         }
+        self.root_readiness_link(ui, actions);
         let compact = self.store.compact_rows;
         let h = if compact { 42. } else { 60. };
         let available = ui.available_height().max(180.);
@@ -3065,12 +3088,14 @@ impl YktvRootApp {
     }
 
     fn page_probe(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
-        let mut run = false;
+        let has_target = !self.config.host.trim().is_empty();
+        let probe = self.probe_for_target();
+        let sdb_port = self.config.sdb_port;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 heading(ui, "Readiness");
-                if let Some(p) = &self.probe {
+                if let Some(p) = probe {
                     chip(ui, if p.ready_to_exploit { "READY" } else { "BLOCKED" }, if p.ready_to_exploit { MINT } else { DANGER });
                     if let Some(s) = p.profile_status {
                         let col = match s {
@@ -3084,15 +3109,27 @@ impl YktvRootApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.busy() {
                         ui.spinner();
-                    } else if action(ui, "Run probe").clicked() {
-                        run = true;
+                    } else if action_enabled(ui, has_target, "Run probe").clicked() {
+                        actions.push(UiAction::Probe);
                     }
                 });
             });
             if let Some(err) = &self.probe_error {
                 ui.label(RichText::new(err).color(DANGER).size(13.5));
             }
-            if let Some(p) = &self.probe {
+            if let Some(p) = probe {
+                if p.ready_to_exploit {
+                    if !self.busy() && secondary(ui, "Open Root").clicked() {
+                        actions.push(UiAction::SetPage(Page::Root));
+                    }
+                } else if p.ports.iter().any(|port| port.port == sdb_port && !port.open) {
+                    muted(
+                        ui,
+                        format!("SDB developer port {sdb_port} is closed. Turn on the TV and check Developer Mode and Host PC IP. Fully restart the TV, then run Probe again."),
+                    );
+                } else {
+                    muted(ui, "Review the checks below, then run Probe again.");
+                }
                 muted(ui, format!("{} · host callback {}", p.target, p.host_ip));
                 ui.add_space(4.);
                 let facts = [
@@ -3104,14 +3141,16 @@ impl YktvRootApp {
                     ("Payload SHA-256", p.payload_sha256.clone()),
                 ];
                 info_grid(ui, &facts);
+            } else if !has_target {
+                muted(ui, "Select a TV before running Probe.");
+                if secondary(ui, "Open Devices").clicked() {
+                    actions.push(UiAction::SetPage(Page::Devices));
+                }
             } else if !self.busy() {
                 muted(ui, "Run a read-only probe to check the device API, ports, developer gate, SDB, profile and root methods.");
             }
         });
-        if run {
-            actions.push(UiAction::Probe);
-        }
-        if let Some(p) = self.probe.clone() {
+        if let Some(p) = probe {
             ui.add_space(12.);
             section(ui, "Checks", "");
             card_pad(14.).show(ui, |ui| {
@@ -3202,11 +3241,8 @@ impl YktvRootApp {
     }
 
     fn page_root(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
-        let ready = self
-            .probe
-            .as_ref()
-            .map(|p| p.ready_to_exploit)
-            .unwrap_or(false);
+        let probe = self.probe_for_target();
+        let ready = probe.is_some_and(|p| p.ready_to_exploit);
         let mut run = false;
         let mut open_shell = false;
         card().show(ui, |ui| {
@@ -3224,11 +3260,7 @@ impl YktvRootApp {
                     }
                 });
             });
-            if self.probe.is_none() {
-                muted(ui, "Run Probe first.");
-            } else if !ready {
-                muted(ui, "Resolve failed checks on Probe before running root.");
-            } else if let Some(p) = &self.probe {
+            if let Some(p) = probe.filter(|p| p.ready_to_exploit) {
                 let methods = p
                     .methods
                     .iter()
@@ -3236,11 +3268,30 @@ impl YktvRootApp {
                     .collect::<Vec<_>>()
                     .join(" → ");
                 muted(ui, format!("Method plan: {methods}"));
+            } else {
+                muted(ui, "Check root readiness on Probe before requesting root.");
+                if secondary(ui, "Open Probe").clicked() {
+                    actions.push(UiAction::SetPage(Page::Probe));
+                }
             }
             tiny(
                 ui,
                 "Root is volatile; each command re-acquires uid=0 and removes staging files.",
             );
+            if ready && self.root_verified() && self.root_error.is_none() && !self.busy() {
+                ui.add_space(6.);
+                muted(
+                    ui,
+                    "In Tracking, scan TV state and choose Dry-run. In Software, scan Home & Apps, select packages, and choose Preview removal.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (label, page) in [("Open Tracking", Page::Telemetry), ("Open Software", Page::HomeApps)] {
+                        if secondary(ui, label).clicked() {
+                            actions.push(UiAction::SetPage(page));
+                        }
+                    }
+                });
+            }
         });
         if run {
             actions.push(UiAction::Exploit);
@@ -3253,7 +3304,7 @@ impl YktvRootApp {
                 ui.label(RichText::new(err).size(12.5).color(SOFT));
             });
         }
-        if let Some(proof) = self.root_proof.clone() {
+        if let Some(proof) = self.root_proof_for_target() {
             ui.add_space(12.);
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -5305,6 +5356,152 @@ mod tests {
             app.poll_messages();
             app.render_ui(ctx);
         })
+    }
+
+    fn has_text(output: &FullOutput, text: &str) -> bool {
+        output
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text().contains(text)))
+    }
+
+    fn click_label(app: &mut YktvRootApp, ctx: &Context, label: &str) {
+        let pos = frame(app, ctx, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing control: {label}"));
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(app, ctx, vec![Event::PointerMoved(pos), click(true)]);
+        frame(app, ctx, vec![click(false)]);
+    }
+
+    fn readiness_report(port_open: bool) -> ProbeReport {
+        ProbeReport {
+            target: "192.0.2.1".into(),
+            host_ip: "192.0.2.2".into(),
+            probed_at: String::new(),
+            device_online: true,
+            device: None,
+            device_error: None,
+            raw_device_json: None,
+            ports: vec![crate::model::PortInfo {
+                port: 26101,
+                open: port_open,
+                service: "SDB daemon".into(),
+                latency_ms: 0,
+            }],
+            profile_id: None,
+            profile_name: None,
+            profile_status: None,
+            profile_reason: String::new(),
+            methods: vec![],
+            checks: vec![],
+            ready_to_exploit: port_open,
+            sdb_path: None,
+            sdb_state: None,
+            payload_source: String::new(),
+            payload_sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn first_run_links_the_selected_tv_to_readiness() {
+        let ctx = Context::default();
+        art::style(&ctx);
+        let mut app = test_app(Page::Overview);
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(has_text(&output, "Scan local network"));
+        assert!(!has_text(&output, "Check root readiness"));
+
+        app.config.host = "192.0.2.1".into();
+        app.store.upsert_device("192.0.2.1", None, 1);
+        for page in [Page::Overview, Page::Devices] {
+            app.view.page = page;
+            click_label(&mut app, &ctx, "Check root readiness");
+            assert!(app.view.page == Page::Probe);
+            assert!(!app.busy());
+        }
+    }
+
+    #[test]
+    fn closed_developer_port_explains_how_to_retry() {
+        let ctx = Context::default();
+        art::style(&ctx);
+        let mut app = test_app(Page::Probe);
+        app.config.host = "192.0.2.1".into();
+        app.probe = Some(readiness_report(false));
+
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(has_text(&output, "SDB developer port 26101 is closed"));
+        assert!(has_text(&output, "Host PC IP"));
+        assert!(has_text(&output, "run Probe again"));
+        assert!(!has_text(&output, "Open Root"));
+    }
+
+    #[test]
+    fn ready_probe_and_verified_root_link_to_the_next_pages() {
+        let ctx = Context::default();
+        art::style(&ctx);
+        let mut app = test_app(Page::Probe);
+        app.config.host = "192.0.2.1".into();
+        app.probe = Some(readiness_report(true));
+
+        click_label(&mut app, &ctx, "Open Root");
+        assert!(app.view.page == Page::Root);
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(has_text(&output, "Obtain root"));
+        assert!(!has_text(&output, "Open Tracking"));
+        assert!(!has_text(&output, "Open Software"));
+        assert!(!app.busy());
+
+        app.root_proof = Some(RootProof {
+            target: "192.0.2.1".into(),
+            package: String::new(),
+            method: String::new(),
+            started_utc: String::new(),
+            finished_utc: String::new(),
+            launch_seconds: 0.,
+            uid_line: Some("uid=0(root)".into()),
+            smack: None,
+            authenticated_root: true,
+            marker_seen: true,
+            command_output: "uid=0(root)".into(),
+            raw_output: String::new(),
+            cleanup: crate::model::CleanupReport {
+                staging_absent: true,
+                archive_absent: true,
+                signature_absent: true,
+                error: None,
+            },
+            log: vec![],
+        });
+        for (label, page, preview) in [
+            ("Open Tracking", Page::Telemetry, "Dry-run"),
+            ("Open Software", Page::HomeApps, "Scan Home & Apps"),
+        ] {
+            app.view.page = Page::Root;
+            click_label(&mut app, &ctx, label);
+            assert!(app.view.page == page);
+            assert!(has_text(&frame(&mut app, &ctx, vec![]), preview));
+            assert!(!app.busy());
+        }
+
+        app.view.page = Page::Root;
+        app.root_proof.as_mut().unwrap().target = "192.0.2.3".into();
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(!has_text(&output, "Open Tracking"));
+        assert!(!has_text(&output, "Open Software"));
     }
 
     #[test]
