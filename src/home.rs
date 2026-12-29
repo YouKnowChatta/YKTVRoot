@@ -2,15 +2,15 @@ use crate::archive_root::{archive_root_exec, RootRequest, UploadFile};
 use crate::config::{config_dir, data_dir};
 use crate::model::RootProof;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub const HOME_HELPER_DLL: &[u8] = include_bytes!("../assets/home/HomeRouting.dll");
 pub const HOME_HELPER_RUNTIMECONFIG: &[u8] =
@@ -33,6 +33,8 @@ pub struct WgtInfo {
     pub version: Option<String>,
     pub required_version: Option<String>,
     pub signed: bool,
+    pub author_cert_expires: Option<String>,
+    pub author_cert_expired: Option<bool>,
     pub entry_count: usize,
     pub error: Option<String>,
 }
@@ -342,6 +344,36 @@ fn xml_element_text(xml: &str, tag: &str) -> Option<String> {
     Some(rest[..end].trim().to_string())
 }
 
+fn parse_certificate_end_date(output: &str) -> Option<NaiveDateTime> {
+    let value = output.trim().strip_prefix("notAfter=")?;
+    NaiveDateTime::parse_from_str(value, "%b %e %H:%M:%S %Y GMT").ok()
+}
+
+fn author_certificate_end_date(signature_xml: &str) -> Option<NaiveDateTime> {
+    let encoded = xml_element_text(signature_xml, "X509Certificate")?;
+    let der = STANDARD
+        .decode(
+            encoded
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>(),
+        )
+        .ok()?;
+    let mut child = Command::new("openssl")
+        .args(["x509", "-inform", "DER", "-noout", "-enddate"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(&der).ok()?;
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_certificate_end_date(std::str::from_utf8(&output.stdout).ok()?)
+}
+
 pub fn inspect_wgt(path: &Path) -> Result<WgtInfo, String> {
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut info = WgtInfo {
@@ -362,6 +394,7 @@ pub fn inspect_wgt(path: &Path) -> Result<WgtInfo, String> {
         .map_err(|e| format!("open WGT archive {}: {e}", path.display()))?;
     info.entry_count = archive.len();
     let mut config_xml: Option<String> = None;
+    let mut author_signature: Option<String> = None;
     let mut signed = false;
     for i in 0..archive.len() {
         let mut entry = archive
@@ -372,6 +405,12 @@ pub fn inspect_wgt(path: &Path) -> Result<WgtInfo, String> {
         if lower.ends_with("author-signature.xml") || lower.ends_with("signature1.xml") {
             signed = true;
         }
+        if lower.ends_with("author-signature.xml") && entry.size() <= 256 * 1024 {
+            let mut signature = String::new();
+            if entry.read_to_string(&mut signature).is_ok() {
+                author_signature = Some(signature);
+            }
+        }
         if (name == "config.xml" || lower.ends_with("/config.xml")) && config_xml.is_none() {
             let mut text = String::new();
             entry
@@ -381,6 +420,13 @@ pub fn inspect_wgt(path: &Path) -> Result<WgtInfo, String> {
         }
     }
     info.signed = signed;
+    if let Some(expires) = author_signature
+        .as_deref()
+        .and_then(author_certificate_end_date)
+    {
+        info.author_cert_expires = Some(expires.to_string());
+        info.author_cert_expired = Some(expires <= Utc::now().naive_utc());
+    }
     let Some(xml) = config_xml else {
         info.error = Some("WGT has no config.xml manifest".to_string());
         return Ok(info);
@@ -958,6 +1004,9 @@ pub fn perform_install_wgt(
     if !info.signed {
         log("warning: WGT has no author/distributor signature files; pkgcmd will likely reject it");
     }
+    if info.author_cert_expired == Some(true) {
+        log("warning: WGT author certificate is expired; sign with a current certificate before installation");
+    }
     let mut req = req.clone();
     req.uploads.push(UploadFile {
         remote_name: "install.wgt".to_string(),
@@ -1513,5 +1562,11 @@ uid=5001 home_op=YKTVLaunch.YKTV
         assert_eq!(info.version.as_deref(), Some("1.2.3"));
         assert!(info.signed);
         assert!(info.error.is_none());
+    }
+
+    #[test]
+    fn author_certificate_end_date_parses_openssl_output() {
+        let date = parse_certificate_end_date("notAfter=Dec 26 22:36:33 2026 GMT\n").unwrap();
+        assert_eq!(date.to_string(), "2026-12-26 22:36:33");
     }
 }

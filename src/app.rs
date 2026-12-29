@@ -3514,6 +3514,9 @@ impl YktvRootApp {
                         if info.error.is_some() {
                             chip(ui, "INVALID", DANGER);
                         }
+                        if info.author_cert_expired == Some(true) {
+                            chip(ui, "AUTHOR CERT EXPIRED", WARN);
+                        }
                     });
                     let facts = [
                         ("Package", info.package_id.clone().unwrap_or_default()),
@@ -5012,6 +5015,9 @@ impl YktvRootApp {
                         ui.label(RichText::new("Uploaded to per-run staging, installed globally with pkgcmd -i -t wgt --global, verified with pkgcmd -l, then staging is removed. In-place updates preserve app data.").size(12.5));
                         if !info.signed {
                             ui.label(RichText::new("This archive is unsigned; the TV will likely reject it.").color(WARN).size(12.5));
+                        }
+                        if info.author_cert_expired == Some(true) {
+                            ui.label(RichText::new(format!("Author certificate expired at {} UTC. Sign with a current certificate before installation.", info.author_cert_expires.as_deref().unwrap_or("unknown time"))).color(WARN).size(12.5));
                         }
                         ui.add_space(8.);
                         ui.horizontal(|ui| {

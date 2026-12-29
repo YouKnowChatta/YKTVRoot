@@ -43,7 +43,7 @@ Open **Software → Scan Home & Apps**, select packages in **Remove installed so
 
 [YKTV](https://github.com/YouKnowChatta/YKTV) is a separate home screen for Samsung TVs running Tizen 9. To try it first, open the [browser demo](https://youknowchatta.github.io/YKTV/).
 
-For a TV install, follow the [Tizen Studio instructions](https://github.com/YouKnowChatta/YKTV/blob/main/INSTALL.md#standard-developer-installation). Sign the widget with your Samsung TV certificate. In **Software**, drop the signed `.wgt` onto the YKTVRoot window or enter its path, choose **Inspect**, then **Install on TV**. Scan again; when `YKTVLaunch.YKTV` appears, choose **Make YKTV Home** to set Home and startup. Keep the current Home working until the YKTV install and launch verify.
+For a TV install, follow the [Tizen Studio instructions](https://github.com/YouKnowChatta/YKTV/blob/main/INSTALL.md#standard-developer-installation). Sign the widget with your Samsung TV certificate. In **Software**, drop the signed `.wgt` onto the YKTVRoot window or enter its path, choose **Inspect**, then **Install on TV**. Inspect flags an expired author certificate when OpenSSL is available; sign a fresh copy before installing. Scan again; when `YKTVLaunch.YKTV` appears, choose **Make YKTV Home** to set Home and startup. Keep the current Home working until the YKTV install and launch verify.
 
 ## Local data
 

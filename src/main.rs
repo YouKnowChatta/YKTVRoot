@@ -109,7 +109,9 @@ enum HomeCmd {
         about = "Read current Home/startup assignment, widget packages and launchable apps as root"
     )]
     Scan,
-    #[command(about = "Inspect a .wgt manifest, signature state and hash locally")]
+    #[command(
+        about = "Inspect a .wgt manifest, signature state, author certificate expiry and hash locally"
+    )]
     Inspect {
         #[arg(help = "Path to the .wgt file")]
         file: PathBuf,
