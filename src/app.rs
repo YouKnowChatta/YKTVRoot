@@ -1,3 +1,5 @@
+mod resolution;
+
 use crate::archive_root::{default_method, RootRequest};
 use crate::art::{self, *};
 use crate::config::{
@@ -2234,7 +2236,7 @@ impl YktvRootApp {
                             "{}  ·  {}  ·  {}",
                             i.display_model(),
                             i.os.as_deref().unwrap_or("Unknown OS"),
-                            i.resolution.as_deref().unwrap_or("—")
+                            resolution::summary(i.resolution.as_deref())
                         )
                     })
                     .unwrap_or_else(|| device.ip.clone());
@@ -2290,12 +2292,13 @@ impl YktvRootApp {
         section(ui, "Device information", "Read-only · Tizen device API");
         let info = snapshot.and_then(|s| s.info.as_ref());
         if let Some(info) = info {
+            let resolution = resolution::tile(info.resolution.as_deref());
             let facts = [
                 ("Model", info.model_name.as_deref().unwrap_or_default()),
                 ("Internal model", info.model.as_deref().unwrap_or_default()),
                 ("Operating system", info.os.as_deref().unwrap_or_default()),
                 ("Power", info.power_state.as_deref().unwrap_or_default()),
-                ("Resolution", info.resolution.as_deref().unwrap_or_default()),
+                ("Resolution", resolution.as_str()),
                 ("Network", info.network_type.as_deref().unwrap_or_default()),
                 ("Wi-Fi MAC", info.wifi_mac.as_deref().unwrap_or_default()),
                 (
